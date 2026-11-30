@@ -16,6 +16,7 @@ export default defineConfig(() => {
         input: {
           main: path.resolve(configDir, "index.html"),
           owner: path.resolve(configDir, "owner/index.html"),
+          start: path.resolve(configDir, "start/index.html"),
         },
       },
     },

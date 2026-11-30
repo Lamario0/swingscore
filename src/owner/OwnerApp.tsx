@@ -26,6 +26,22 @@ const PORTAL_LABELS: Record<LinkedPortal, string> = {
   results: "Results"
 };
 
+const STATUS_LABELS: Record<string, string> = {
+  active: "Active",
+  locked: "Locked",
+  grace: "Payment problem",
+  trial: "Practice",
+  trialOver: "Practice over"
+};
+
+const STATUS_STYLES: Record<string, string> = {
+  active: "bg-green-500/15 text-green-400",
+  locked: "bg-rose-500/15 text-rose-400",
+  grace: "bg-amber-500/15 text-amber-400",
+  trial: "bg-violet-500/15 text-violet-300",
+  trialOver: "bg-rose-500/15 text-rose-400"
+};
+
 type AuthState =
   | { status: "loading" }
   | { status: "signedOut" }
@@ -128,6 +144,8 @@ function GatewayCard({ gateway, isNew, onChange }: GatewayCardProps) {
   const [busy, setBusy] = useState("");
   const [note, setNote] = useState<{ text: string; isError: boolean } | null>(null);
   const isLocked = gateway.status === "locked";
+  const isTrialOver = gateway.status === "trial" && (gateway.trialEndsAt || 0) <= Date.now();
+  const status = isTrialOver ? "trialOver" : gateway.status;
   const base = `/api/owner/gateways/${gateway.communityId}`;
 
   const run = async (label: string, path: string, body: object = {}, confirmText?: string) => {
@@ -193,9 +211,10 @@ function GatewayCard({ gateway, isNew, onChange }: GatewayCardProps) {
         <span className="flex-1 min-w-0">
           <span className="block text-sm font-bold text-slate-100 truncate">{gateway.name}</span>
           <span className="mt-1 flex items-center gap-1.5 flex-wrap">
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${isLocked ? "bg-rose-500/15 text-rose-400" : "bg-green-500/15 text-green-400"}`}>
-              {isLocked ? "Locked" : "Active"}
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${STATUS_STYLES[status]}`}>
+              {STATUS_LABELS[status]}
             </span>
+            {gateway.organizerEmail && <span className="text-[10px] text-slate-400 truncate">{gateway.organizerEmail}</span>}
             {gateway.isMine && <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/15 text-violet-300">Mine</span>}
           </span>
         </span>
@@ -330,6 +349,12 @@ function GatewayCard({ gateway, isNew, onChange }: GatewayCardProps) {
                   {isLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
                   {isLocked ? "Unlock" : "Lock"}
                 </button>
+                {gateway.status === "trial" && (
+                  <button type="button" disabled={!!busy} onClick={() => run("Practice extended by 48 hours", `${base}/extend-trial`)} className={buttonClass}>
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Extend practice 48h
+                  </button>
+                )}
                 <button type="button" disabled={!!busy} onClick={() => setNewName(gateway.name)} className={buttonClass}>
                   <Pencil className="w-3.5 h-3.5" />
                   Rename

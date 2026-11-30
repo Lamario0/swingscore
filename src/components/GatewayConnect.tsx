@@ -83,6 +83,10 @@ export default function GatewayConnect({ isDarkMode, onConnect }: GatewayConnect
             Connect
           </button>
         </form>
+        <p className="mt-6 text-center text-xs text-slate-400">
+          New to SwingScore?{" "}
+          <a id="start-trial-link" href="/start/" className="font-semibold text-violet-400 hover:text-violet-300 underline">Try it free for 48 hours</a>
+        </p>
       </div>
     </div>
   );

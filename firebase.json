@@ -16,6 +16,8 @@
     "rewrites": [
       { "source": "/api/**", "function": { "functionId": "api", "region": "us-central1" } },
       { "source": "/owner", "destination": "/owner/index.html" },
+      { "source": "/start", "destination": "/start/index.html" },
+      { "source": "/start/**", "destination": "/start/index.html" },
       { "source": "/owner/**", "destination": "/owner/index.html" },
       { "source": "**", "destination": "/index.html" }
     ]

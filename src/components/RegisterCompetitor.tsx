@@ -14,11 +14,13 @@ interface RegisterCompetitorProps {
   // Held by the App, because the footer's sample dancers go into this division too.
   division: Division;
   setDivision: (division: Division) => void;
+  // A practice gateway's sample dancers can't be changed, and it allows one dancer of the organizer's own.
+  isPractice?: boolean;
   isDarkMode: boolean;
   settings: AppSettings;
 }
 
-export default function RegisterCompetitor({ competitors, onRegister, onUpdateCompetitor, onDeleteCompetitor, division, setDivision, isDarkMode, settings }: RegisterCompetitorProps) {
+export default function RegisterCompetitor({ competitors, onRegister, onUpdateCompetitor, onDeleteCompetitor, division, setDivision, isPractice = false, isDarkMode, settings }: RegisterCompetitorProps) {
   const [bib, setBib] = useState("");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -186,6 +188,10 @@ export default function RegisterCompetitor({ competitors, onRegister, onUpdateCo
     }
   };
 
+  const isFixedSample = (c: Competitor) => isPractice && !!c.isSample;
+  const hasOwnPracticeDancer = isPractice && competitors.some((c) => !c.isSample);
+  const isAddingBlocked = hasOwnPracticeDancer && !editingCompetitor;
+
   // Filtered list
   const filtered = competitors.filter((c) => {
     const matchesSearch = c.name.toLowerCase().includes(search.toLowerCase()) || c.bib.includes(search);
@@ -304,7 +310,7 @@ export default function RegisterCompetitor({ competitors, onRegister, onUpdateCo
                 <button
                   type="button"
                   id={`edit-dancer-${c.bib}`}
-                  disabled={!onUpdateCompetitor}
+                  disabled={!onUpdateCompetitor || isFixedSample(c)}
                   onClick={() => handleStartEdit(c)}
                   className={`flex-1 min-w-0 p-3 rounded-l-xl text-left flex items-center gap-3 transition-all ${isDarkMode ? "active:bg-slate-800" : "active:bg-slate-100"}`}
                 >
@@ -319,9 +325,10 @@ export default function RegisterCompetitor({ competitors, onRegister, onUpdateCo
                       <span className="block mt-1 text-[10px] text-slate-400">{renderOtherEntries(c)}</span>
                     )}
                   </span>
-                  {onUpdateCompetitor && <Edit className="w-4 h-4 text-slate-400 flex-shrink-0" />}
+                  {onUpdateCompetitor && !isFixedSample(c) && <Edit className="w-4 h-4 text-slate-400 flex-shrink-0" />}
+                  {isFixedSample(c) && <span className="text-[10px] font-semibold text-slate-500 flex-shrink-0">Sample</span>}
                 </button>
-                {onUpdateCompetitor && (
+                {onUpdateCompetitor && !isFixedSample(c) && (
                   <button
                     type="button"
                     id={`delete-dancer-${c.bib}`}
@@ -380,7 +387,12 @@ export default function RegisterCompetitor({ competitors, onRegister, onUpdateCo
                         {renderOtherEntries(c)}
                         {!c.jjSecond && !c.strictlySwing && !c.routine && "—"}
                       </td>
-                      {onUpdateCompetitor && (
+                      {onUpdateCompetitor && isFixedSample(c) && (
+                        <td className={`p-3 text-right whitespace-nowrap sticky right-0 text-[10px] font-semibold text-slate-500 ${isDarkMode ? "bg-slate-900" : "bg-white"}`}>
+                          Practice sample
+                        </td>
+                      )}
+                      {onUpdateCompetitor && !isFixedSample(c) && (
                         <td className={`p-3 text-right whitespace-nowrap sticky right-0 ${isDarkMode ? "bg-slate-900" : "bg-white"}`}>
                           <button
                             type="button"
@@ -474,6 +486,13 @@ export default function RegisterCompetitor({ competitors, onRegister, onUpdateCo
               : "Register a competitor into the WCS database to assign them bib numbers and division heats."}
           </p>
 
+          {isPractice && (
+            <p id="practice-registration-note" className="mb-4 p-3 rounded-xl bg-violet-500/10 border border-violet-500/20 text-xs text-violet-300 leading-relaxed">
+              {isAddingBlocked
+                ? "This practice gateway allows one dancer of your own, and you've added yours. Edit or delete it to try those, or subscribe to register more."
+                : "This practice gateway comes with sample dancers, which stay as they are. Add one dancer of your own to try registering, editing and deleting."}
+            </p>
+          )}
           <form onSubmit={handleSubmit} className="space-y-4">
             {error && (
               <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-500 text-xs font-medium">
@@ -619,7 +638,7 @@ export default function RegisterCompetitor({ competitors, onRegister, onUpdateCo
             <button
               id="competitor-submit-btn"
               type="submit"
-              disabled={loading}
+              disabled={loading || isAddingBlocked}
               className="w-full mt-2 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-750 text-white text-xs font-bold shadow-md shadow-violet-600/15 flex items-center justify-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {editingCompetitor ? <Save className="w-4 h-4" /> : <PlusCircle className="w-4 h-4" />}

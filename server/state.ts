@@ -56,6 +56,40 @@ export function blankSettings(): AppSettings {
   };
 }
 
+const SAMPLE_DANCERS_PER_ROLE = 5;
+
+// Sample dancers are named as such, so they can't be mistaken for real entries.
+// A practice gateway's are marked, so its Registration can't change them.
+export function makeSampleDancers(state: AppState, division: string, isSample = false): Competitor[] {
+  let nextBib = Math.max(0, ...state.competitors.map((c) => Number(c.bib)).filter(Number.isFinite)) + 1;
+  return (["Lead", "Follow"] as const).flatMap((role) => {
+    const label = role === "Lead" ? "Leader" : "Follower";
+    const existing = state.competitors.filter((c) => c.name.startsWith(`Sample ${label} `)).length;
+    return Array.from({ length: SAMPLE_DANCERS_PER_ROLE }, (_, i): Competitor => ({
+      bib: String(nextBib++),
+      name: `Sample ${label} ${existing + i + 1}`,
+      email: `sample.${label.toLowerCase()}.${existing + i + 1}@example.com`,
+      division,
+      role,
+      checkedIn: false,
+      ...(isSample ? { isSample: true } : {})
+    }));
+  });
+}
+
+// A new practice gateway: sample dancers in two divisions and a judging panel,
+// so a whole contest can be rehearsed straight away.
+export function practiceState(): AppState {
+  const state: AppState = { competitors: [], heats: [], scores: [], settings: blankSettings() };
+  ["Novice", "Intermediate"].forEach((division) => state.competitors.push(...makeSampleDancers(state, division, true)));
+  Object.assign(state.settings, {
+    eventName: "Practice Event",
+    judgeRoles: ["Leaders", "Followers", "None", "None", "None"],
+    chiefJudgeRole: "Both"
+  });
+  return state;
+}
+
 export function setHeatStatus(c: Competitor, heatId: string, change: HeatEntryStatus) {
   const status = { ...(c.heatStatus?.[heatId] || {}) };
   if (change.checkedIn !== undefined) status.checkedIn = !!change.checkedIn;

@@ -10,6 +10,8 @@ import { adminAuth, adminDb } from "../server/firebaseAdmin";
 import { createApp } from "../server/app";
 import { createCommunity } from "../server/gateway";
 import ExcelJS from "exceljs";
+import Stripe from "stripe";
+import { lockLapsedGateways } from "../server/billing";
 import { buildContestSheet } from "../server/results/buildContestSheet";
 import { sheetsBackend, SheetsError, SheetsClient } from "../server/results/googleSheets";
 import { withCommunityState } from "../server/state";
@@ -472,6 +474,204 @@ test("Open Admin portal works once, briefly, and only for the owner's own commun
   await adminDb.doc(`communities/${id}/private/auth`).update({ "ownerAdminPass.expiresAt": Date.now() - 1 });
   assert.equal((await postFrom("198.51.100.3", "/api/gateway/owner-admin-pass", { communityId: id, pass: expired.get("pass") })).status, 403);
   assert.equal((await postFrom("198.51.100.4", "/api/gateway/owner-admin-pass", { communityId: "../evil", pass: "x" })).status, 403);
+});
+
+// Someone signing up on the start page, signed in with a verified email.
+const organizerDevice = async (email: string) => {
+  const device = new Device();
+  const user = await adminAuth.createUser({ email, emailVerified: true });
+  await signInWithCustomToken(device.auth, await adminAuth.createCustomToken(user.uid));
+  return device;
+};
+
+const expireTrial = (communityId: string) =>
+  adminDb.doc(`communities/${communityId}`).update({ trialEndsAt: Date.now() - 1 });
+
+test("signing up makes one 48-hour practice gateway per email", async () => {
+  const organizer = await organizerDevice("signup.one@example.com");
+  assert.equal((await organizer.ok("/api/organizer/me", {}, "GET")).gateway, null);
+  assert.equal((await organizer.call("/api/organizer/communities", { name: " " })).status, 400);
+
+  const { gateway } = await organizer.ok("/api/organizer/communities", { name: "Practice Westies" });
+  assert.equal(gateway.status, "trial");
+  assert.ok(Math.abs(gateway.trialEndsAt - (Date.now() + 48 * 3600 * 1000)) < 60000);
+  assert.match(gateway.gatewayCode, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+  assert.equal((await organizer.call("/api/organizer/communities", { name: "Second Try" })).status, 409);
+  assert.equal((await organizer.ok("/api/organizer/me", {}, "GET")).gateway.gatewayCode, gateway.gatewayCode);
+
+  const community = (await adminDb.doc(`communities/${gateway.communityId}`).get()).data()!;
+  assert.equal(community.organizerEmail, "signup.one@example.com");
+  const state = await readState(gateway.communityId);
+  assert.equal(state.competitors.length, 20);
+  assert.ok(state.competitors.every((c) => c.isSample));
+  assert.equal(state.settings.chiefJudgeRole, "Both");
+
+  // A gateway device has no email, so it can't sign up.
+  const device = new Device();
+  await device.connect(gateway.gatewayCode);
+  assert.equal((await device.call("/api/organizer/communities", { name: "Sneaky" })).status, 403);
+});
+
+test("a practice gateway keeps its sample dancers and allows one of its own", async () => {
+  const organizer = await organizerDevice("signup.two@example.com");
+  const { gateway } = await organizer.ok("/api/organizer/communities", { name: "Practice Registration" });
+  const admin = new Device();
+  await admin.connect(gateway.gatewayCode);
+  await admin.login("admin", gateway.adminPasscode);
+
+  const sample = (await readState(gateway.communityId)).competitors[0];
+  const refuse = async (path: string, body: object) => assert.equal((await admin.call(path, body)).status, 403, path);
+  await refuse("/api/competitor/update", { oldBib: sample.bib, newBib: sample.bib, name: "Renamed", division: sample.division, role: sample.role });
+  await refuse("/api/competitor/delete", { bib: sample.bib });
+  await refuse("/api/register/samples", { division: "Novice" });
+  await refuse("/api/gateway/settings", { name: "New Name" });
+
+  await admin.ok("/api/register", dancer("100", "My Dancer"));
+  await refuse("/api/register", dancer("101", "Second Dancer"));
+  await admin.ok("/api/competitor/update", { oldBib: "100", newBib: "100", name: "My Dancer Renamed", division: "Novice", role: "Lead" });
+  await admin.ok("/api/competitor/delete", { bib: "100" });
+  await admin.ok("/api/register", dancer("102", "Replacement"));
+});
+
+test("a practice gateway closes after 48 hours, and the next sign-up removes it", async () => {
+  const first = await organizerDevice("signup.three@example.com");
+  const { gateway } = await first.ok("/api/organizer/communities", { name: "Expiring Practice" });
+  const device = new Device();
+  await device.connect(gateway.gatewayCode);
+  const paid = await createCommunity("Paid But Locked");
+  await adminDb.doc(`communities/${paid.communityId}`).update({ status: "locked" });
+
+  await expireTrial(gateway.communityId);
+  const refused = await device.call("/api/register", dancer("1", "Late"));
+  assert.equal(refused.status, 403);
+  assert.equal(refused.data.code, "trial_ended");
+  assert.equal((await postFrom("198.51.100.20", "/api/gateway/connect", { code: gateway.gatewayCode })).data.code, "trial_ended");
+  assert.equal((await first.call("/api/organizer/admin-link")).status, 403);
+
+  const second = await organizerDevice("signup.four@example.com");
+  await second.ok("/api/organizer/communities", { name: "Fresh Practice" });
+  assert.equal((await adminDb.doc(`communities/${gateway.communityId}`).get()).exists, false);
+  assert.equal((await adminDb.doc(`gatewayCodes/${gateway.gatewayCode.replace("-", "")}`).get()).exists, false);
+  assert.equal((await adminDb.doc(`communities/${paid.communityId}`).get()).exists, true);
+
+  // The email has had its practice gateway.
+  assert.equal((await first.ok("/api/organizer/me", {}, "GET")).gateway, null);
+  assert.equal((await first.call("/api/organizer/communities", { name: "Again" })).status, 403);
+});
+
+test("Open my gateway signs a browser in as its Admin", async () => {
+  const organizer = await organizerDevice("signup.five@example.com");
+  const { gateway } = await organizer.ok("/api/organizer/communities", { name: "Open Practice" });
+  const { path } = await organizer.ok("/api/organizer/admin-link");
+  const params = new URLSearchParams(path.split("#")[1]);
+  const browser = new Device();
+  await browser.ok("/api/gateway/owner-admin-pass", { communityId: params.get("community"), pass: params.get("pass") });
+  const { claims } = await browser.auth.currentUser!.getIdTokenResult();
+  assert.equal(claims.communityId, gateway.communityId);
+  assert.deepEqual(claims.roles, ["admin"]);
+});
+
+// Stripe's events, signed the way Stripe signs them.
+const WEBHOOK_SECRET = "whsec_swingscore_test";
+const useTestStripe = () => {
+  process.env.STRIPE_SECRET_KEY = "sk_test_swingscore";
+  process.env.STRIPE_WEBHOOK_SECRET = WEBHOOK_SECRET;
+};
+let eventCount = 0;
+const sendStripeEvent = async (type: string, object: object, signature?: string) => {
+  const payload = JSON.stringify({ id: `evt_test_${Date.now()}_${eventCount++}`, object: "event", type, data: { object } });
+  const res = await fetch(baseUrl + "/api/stripe/webhook", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Stripe-Signature": signature ?? new Stripe("sk_test_swingscore").webhooks.generateTestHeaderString({ payload, secret: WEBHOOK_SECRET })
+    },
+    body: payload
+  });
+  return { status: res.status, data: await res.json() as any, payload };
+};
+const statusOf = async (communityId: string) => (await adminDb.doc(`communities/${communityId}`).get()).data()!;
+
+test("paying turns the practice gateway into a clean real one", async () => {
+  useTestStripe();
+  const organizer = await organizerDevice("billing.one@example.com");
+  const { gateway } = await organizer.ok("/api/organizer/communities", { name: "Paying Practice" });
+  const admin = new Device();
+  await admin.connect(gateway.gatewayCode);
+  await admin.login("admin", gateway.adminPasscode);
+  await admin.ok("/api/register", dancer("100", "My Dancer"));
+
+  assert.equal((await sendStripeEvent("checkout.session.completed", {}, "t=1,v1=bad")).status, 400);
+  const session = { object: "checkout.session", customer: "cus_one", subscription: "sub_one", metadata: { email: "billing.one@example.com", communityId: gateway.communityId } };
+  const paid = await sendStripeEvent("checkout.session.completed", session);
+  assert.equal(paid.status, 200, JSON.stringify(paid.data));
+
+  const community = await statusOf(gateway.communityId);
+  assert.equal(community.status, "active");
+  assert.equal(community.trialEndsAt, undefined);
+  const state = await readState(gateway.communityId);
+  assert.equal(state.competitors.length, 0);
+  assert.equal(state.settings.chiefJudgeRole, "Both");
+  assert.deepEqual(state.settings.judgeRoles!.slice(0, 2), ["Leaders", "Followers"]);
+  const me = await organizer.ok("/api/organizer/me", {}, "GET");
+  assert.equal(me.gateway.gatewayCode, gateway.gatewayCode);
+  assert.equal(me.gateway.status, "active");
+
+  // Registration is no longer limited, and the admin's session survived.
+  await admin.ok("/api/register", dancer("1", "Real Dancer"));
+  await admin.ok("/api/register", dancer("2", "Another Dancer"));
+  assert.equal((await organizer.call("/api/organizer/checkout", { plan: "monthly" })).status, 409);
+});
+
+test("a failed payment starts a grace period, and the daily check locks it", async () => {
+  useTestStripe();
+  const organizer = await organizerDevice("billing.two@example.com");
+  const { gateway } = await organizer.ok("/api/organizer/communities", { name: "Grace Practice" });
+  await sendStripeEvent("checkout.session.completed", { customer: "cus_two", subscription: "sub_two", metadata: { email: "billing.two@example.com", communityId: gateway.communityId } });
+
+  const failed = await sendStripeEvent("invoice.payment_failed", { object: "invoice", customer: "cus_two" });
+  assert.equal(failed.status, 200);
+  let community = await statusOf(gateway.communityId);
+  assert.equal(community.status, "grace");
+  assert.ok(Math.abs(community.graceEndsAt - (Date.now() + 14 * 24 * 3600 * 1000)) < 60000);
+
+  // Stripe can send the same event twice; it only counts once.
+  const again = await fetch(baseUrl + "/api/stripe/webhook", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Stripe-Signature": new Stripe("sk_test_swingscore").webhooks.generateTestHeaderString({ payload: failed.payload, secret: WEBHOOK_SECRET }) },
+    body: failed.payload
+  });
+  assert.equal((await again.json() as any).duplicate, true);
+
+  await sendStripeEvent("customer.subscription.updated", { object: "subscription", customer: "cus_two", status: "active" });
+  assert.equal((await statusOf(gateway.communityId)).status, "active");
+
+  await sendStripeEvent("customer.subscription.deleted", { object: "subscription", customer: "cus_two", status: "canceled" });
+  assert.equal((await statusOf(gateway.communityId)).status, "grace");
+  assert.equal(await lockLapsedGateways(), 0);
+  await adminDb.doc(`communities/${gateway.communityId}`).update({ graceEndsAt: Date.now() - 1 });
+  assert.equal((await postFrom("198.51.100.30", "/api/gateway/connect", { code: gateway.gatewayCode })).data.code, "payment_needed");
+  assert.ok(await lockLapsedGateways() >= 1);
+  assert.equal((await statusOf(gateway.communityId)).status, "locked");
+});
+
+test("someone whose practice gateway was removed gets a new one by paying", async () => {
+  useTestStripe();
+  const organizer = await organizerDevice("billing.three@example.com");
+  const { gateway } = await organizer.ok("/api/organizer/communities", { name: "Removed Practice" });
+  await expireTrial(gateway.communityId);
+  await (await organizerDevice("billing.four@example.com")).ok("/api/organizer/communities", { name: "Someone New" });
+  assert.equal((await organizer.ok("/api/organizer/me", {}, "GET")).gateway, null);
+
+  // Checkout needs a name for the new gateway, and stops at Stripe's prices here.
+  assert.equal((await organizer.call("/api/organizer/checkout", { plan: "yearly" })).status, 400);
+  assert.equal((await organizer.call("/api/organizer/checkout", { plan: "yearly", communityName: "Second Chance" })).status, 503);
+
+  await sendStripeEvent("checkout.session.completed", { customer: "cus_three", subscription: "sub_three", metadata: { email: "billing.three@example.com", communityName: "Second Chance" } });
+  const me = await organizer.ok("/api/organizer/me", {}, "GET");
+  assert.equal(me.gateway.name, "Second Chance");
+  assert.equal(me.gateway.status, "active");
+  assert.equal((await readState(me.gateway.communityId)).competitors.length, 0);
 });
 
 test("failed attempts are counted per device address behind Hosting", async () => {
@@ -1058,7 +1258,7 @@ test("publishing saves a contest once, and Re-save replaces it", async () => {
   await admin.ok("/api/settings", { publishedHeatIds: ["finals"] });
   const job = await waitForSave(communityId, "finals");
   assert.equal(job.spreadsheetId, "sheet-one");
-  const rows = fake.rowsOf("sheet-one", "Novice Finals");
+  const rows = fake.rowsOf("sheet-one", "11/1 Novice Finals");
   assert.deepEqual(rows[0], ["Contest", "Novice Finals"]);
   assert.deepEqual(rows.find((row) => row[0] === "Event"), ["Event", "Fall Classic"]);
   assert.deepEqual(rows.find((row) => row[0] === "1st"), ["1st", "2_4", "Lead Two & Follow Two", "1st", "1st", "1-1", ""]);
@@ -1069,7 +1269,7 @@ test("publishing saves a contest once, and Re-save replaces it", async () => {
   await new Promise((resolve) => setTimeout(resolve, 300));
   await waitForSave(communityId, "finals");
   assert.equal(fake.rowsOf("sheet-one", "Summary").length, 2);
-  assert.equal(fake.sheets["sheet-one"].tabs.filter((tab) => tab.title.startsWith("Novice Finals")).length, 1);
+  assert.equal(fake.sheets["sheet-one"].tabs.filter((tab) => tab.title.startsWith("11/1 Novice Finals")).length, 1);
 
   // Unpublishing leaves the contest in the sheet.
   await admin.ok("/api/settings", { publishedHeatIds: [] });
@@ -1083,7 +1283,7 @@ test("a Prelim lists each side and its callbacks", async () => {
   await admin.ok("/api/settings", { publishedHeatIds: ["prelim"] });
   await waitForSave(communityId, "prelim");
 
-  const rows = fake.rowsOf("sheet-one", "Novice Prelim");
+  const rows = fake.rowsOf("sheet-one", "11/1 Novice Prelim");
   const leaders = rows.findIndex((row) => row[0] === "Leaders" && row.length === 1);
   const followers = rows.findIndex((row) => row[0] === "Followers" && row.length === 1);
   assert.deepEqual(rows.find((row) => row[0] === "Leaders" && row.length === 2), ["Leaders", "1 callback, 0 alternates"]);
@@ -1113,7 +1313,7 @@ test("a later contest with the same name gets its own tab", async () => {
   await waitForSave(communityId, "finals");
   await admin.ok("/api/settings", { publishedHeatIds: ["finals", "prelim"] });
   await waitForSave(communityId, "prelim");
-  assert.deepEqual(fake.sheets["sheet-one"].tabs.map((tab) => tab.title), ["Sheet1", "Summary", "Novice Finals", "Novice Finals (2)"]);
+  assert.deepEqual(fake.sheets["sheet-one"].tabs.map((tab) => tab.title), ["Sheet1", "Summary", "11/1 Novice Finals", "11/1 Novice Finals (2)"]);
   assert.equal(fake.rowsOf("sheet-one", "Summary").length, 3);
 });
 
@@ -1183,7 +1383,7 @@ test("the Excel download holds every published contest, for Scoring and Admin on
   assert.equal(res.status, 200);
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(await res.arrayBuffer() as any);
-  assert.deepEqual(workbook.worksheets.map((sheet) => sheet.name), ["Summary", "Novice Finals", "Novice Prelim"]);
+  assert.deepEqual(workbook.worksheets.map((sheet) => sheet.name), ["Summary", "11-1 Novice Finals", "11-1 Novice Prelim"]);
   assert.equal(workbook.getWorksheet("Summary")!.getRow(2).getCell(3).value, "Novice Finals");
   assert.equal(workbook.getWorksheet("Summary")!.getRow(1).getCell(8).value, null);
   sheetsBackend.client = null;

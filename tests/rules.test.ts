@@ -213,6 +213,15 @@ test("raising the session epoch shuts out older devices", async () => {
   await assertSucceeds(getDoc(doc(db, `communities/${A}/settings/main`)));
 });
 
+test("a practice gateway can't be used once its 48 hours are over", async () => {
+  await env.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), `communities/${A}`), { name: A, status: "trial", sessionEpoch: 1, trialEndsAt: Date.now() + 60000 });
+    await setDoc(doc(context.firestore(), `communities/${B}`), { name: B, status: "trial", sessionEpoch: 1, trialEndsAt: Date.now() - 1 });
+  });
+  await assertSucceeds(getDoc(doc(device(A, ["admin"]), `communities/${A}/settings/main`)));
+  await assertFails(getDoc(doc(device(B, ["admin"]), `communities/${B}/settings/main`)));
+});
+
 test("a locked community can't be used", async () => {
   await env.withSecurityRulesDisabled(async (context) => {
     await setDoc(doc(context.firestore(), `communities/${A}`), { name: A, status: "locked", sessionEpoch: 1 });

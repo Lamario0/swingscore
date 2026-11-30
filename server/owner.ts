@@ -3,7 +3,7 @@ import type { GatewayStatus, OwnerGateway, StaffRole } from "../src/types";
 import { adminAuth, adminDb } from "./firebaseAdmin";
 import {
   communityRef, createCommunity, ensureGatewaySlug, formatGatewayCode, generateOwnerAdminPass, generatePasscode, privateAuthRef,
-  rotateGatewayCode, setRolePasscode, STAFF_ROLES, type CommunityRecord
+  rotateGatewayCode, setRolePasscode, STAFF_ROLES, TRIAL_LENGTH_MS, type CommunityRecord
 } from "./gateway";
 import { HttpError, sendError } from "./state";
 
@@ -53,6 +53,8 @@ async function toOwnerGateway(communityId: string, community: CommunityRecord, a
     status: community.status,
     isMine: !!community.isOwnerCommunity,
     createdAt: community.createdAt,
+    organizerEmail: community.organizerEmail,
+    trialEndsAt: community.trialEndsAt,
     gatewayCode: formatGatewayCode(auth?.gatewayCode || ""),
     // Gateways made before portal links get their link the first time it's needed.
     slug: auth?.slug || await ensureGatewaySlug(communityId),
@@ -127,6 +129,15 @@ export function registerOwnerRoutes(app: Express) {
     await readCommunity(req.params.id);
     await communityRef(req.params.id).update({ isOwnerCommunity: req.body.isMine === true });
     await logOwnerAction(owner, req.body.isMine === true ? "mark-mine" : "unmark-mine", req.params.id);
+    return { gateway: await readGateway(req.params.id) };
+  }));
+
+  // A practice gateway gets another 48 hours, counted from now if it had run out.
+  app.post("/api/owner/gateways/:id/extend-trial", ownerRoute(async (req, owner) => {
+    const community = await readCommunity(req.params.id);
+    if (community.status !== "trial") throw new HttpError(400, "Only a practice gateway has a trial to extend");
+    await communityRef(req.params.id).update({ trialEndsAt: Math.max(Date.now(), community.trialEndsAt || 0) + TRIAL_LENGTH_MS });
+    await logOwnerAction(owner, "extend-trial", req.params.id);
     return { gateway: await readGateway(req.params.id) };
   }));
 

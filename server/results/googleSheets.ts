@@ -1,5 +1,5 @@
 import { GoogleAuth, Impersonated } from "google-auth-library";
-import { ContestSheet, SheetRow, SUMMARY_HEADER, SUMMARY_ID_COLUMN, SUMMARY_TAB, toTabTitle } from "./buildContestSheet";
+import { ContestSheet, SHEETS_FORBIDDEN, SheetRow, SUMMARY_HEADER, SUMMARY_ID_COLUMN, SUMMARY_TAB, toTabTitle } from "./buildContestSheet";
 
 // Organizers share their sheet with this address. The API runs as another
 // account and borrows this one, which can do nothing but edit shared sheets.
@@ -123,7 +123,7 @@ export async function prepareSpreadsheet(client: SheetsClient, spreadsheetId: st
 }
 
 function getUniqueTitle(name: string, tabs: SheetTab[]) {
-  const base = toTabTitle(name, MAX_TAB_TITLE);
+  const base = toTabTitle(name, MAX_TAB_TITLE, SHEETS_FORBIDDEN);
   const taken = new Set(tabs.map((tab) => tab.title));
   if (!taken.has(base)) return base;
   let number = 2;
