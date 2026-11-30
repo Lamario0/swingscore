@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { collection, doc, onSnapshot, type FirestoreError, type QuerySnapshot, type Unsubscribe } from "firebase/firestore";
 import { db } from "../firebase";
-import { AppSettings, CompletedContestResult, Competitor, GatewaySession, Heat, ScoreRecord } from "../types";
+import { CommunityInfo, AppSettings, CompletedContestResult, Competitor, GatewaySession, Heat, ScoreRecord } from "../types";
 import { SESSION_EXPIRED_EVENT } from "../utils/api";
 import { toDocId } from "../utils/ids";
 
@@ -63,7 +63,7 @@ export function useCommunityState(session: GatewaySession | null) {
   const isStaff = canReadAllScores(session);
   const canReadEmails = !!session && session.roles.some((role) => role !== "judge");
 
-  const [communityName, setCommunityName] = useState("");
+  const [community, setCommunity] = useState<CommunityInfo | null>(null);
   const [baseCompetitors, setBaseCompetitors] = useState<Competitor[]>([]);
   const [emails, setEmails] = useState<Record<string, string>>({});
   const [heats, setHeats] = useState<Heat[]>([]);
@@ -97,7 +97,7 @@ export function useCommunityState(session: GatewaySession | null) {
       }, onError);
 
     const unsubscribers = [
-      onSnapshot(doc(db, root), (snapshot) => setCommunityName(snapshot.data()?.name || ""), onError),
+      onSnapshot(doc(db, root), (snapshot) => setCommunity((snapshot.data() as CommunityInfo) || null), onError),
       onSnapshot(doc(db, `${root}/settings/main`), { includeMetadataChanges: true }, (snapshot) => {
         if (snapshot.exists()) setBaseSettings(snapshot.data() as AppSettings);
         // Served from the device's cache means Firestore can't reach the server.
@@ -175,7 +175,8 @@ export function useCommunityState(session: GatewaySession | null) {
   const settings = useMemo(() => ({ ...baseSettings, completedResults: results }), [baseSettings, results]);
 
   return {
-    communityName,
+    community,
+    communityName: community?.name || "",
     competitors,
     heats,
     scores,

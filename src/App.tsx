@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Award, RefreshCw, Moon, Sun, AlertCircle, ArrowLeft, Globe, ShieldAlert, UserCheck, Users, Landmark } from "lucide-react";
+import { Award, RefreshCw, Moon, Sun, AlertCircle, Globe, ShieldAlert, UserCheck, Users, Landmark, LogOut } from "lucide-react";
 import Header from "./components/Header";
 import RegisterCompetitor from "./components/RegisterCompetitor";
 import CoordinatorCheckIn from "./components/CoordinatorCheckIn";
@@ -11,6 +11,7 @@ import PlatformPortal from "./components/PlatformPortal";
 import RoleLogin from "./components/RoleLogin";
 import GatewayConnect from "./components/GatewayConnect";
 import GatewaySettings from "./components/GatewaySettings";
+import OnboardingChecklist from "./components/OnboardingChecklist";
 import SampleDancersButton from "./components/SampleDancersButton";
 import { doc, setDoc, waitForPendingWrites, writeBatch } from "firebase/firestore";
 import { db } from "./firebase";
@@ -21,6 +22,15 @@ import { apiRequest } from "./utils/api";
 import { getScoreDocId, toDocId } from "./utils/ids";
 import { isCouplesHeat, projectCompetitorsForHeat } from "./utils/partners";
 import { parsePortalLink, readPortalPass } from "./utils/portalLinks";
+
+const PORTAL_NAMES: Record<StaffRole | "portal", string> = {
+  portal: "the Central Gateway",
+  admin: "Admin",
+  judge: "the Judge Station",
+  coordinator: "Floor Coordinator",
+  competitor: "Registration",
+  scoring: "Scoring & Results"
+};
 
 export default function App() {
   // Navigation & Preferences (Dynamically detected via URL slug, query string, or subdomains)
@@ -54,6 +64,12 @@ export default function App() {
   };
   const [isDarkMode, setIsDarkMode] = useState<boolean>(true);
   const [actionError, setActionError] = useState("");
+  // The clock a practice gateway's 48 hours and a grace period run against.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, []);
   const [registrationDivision, setRegistrationDivision] = useState<Division>("Novice");
 
   // Parse the current virtual environment at mount time
@@ -107,7 +123,7 @@ export default function App() {
 
   // This device's gateway connection and its community's live data
   const { session, isReady, connect, connectWithLink, connectWithPass, loginRole, logoutRole, applyToken, leaveGateway } = useGatewaySession();
-  const { communityName, competitors, heats, scores, settings, error, isOffline, hasUnsyncedScores, loading } = useCommunityState(session);
+  const { community, communityName, competitors, heats, scores, settings, error, isOffline, hasUnsyncedScores, loading } = useCommunityState(session);
 
   // A portal link connects the device itself. Once it has, the session remembers
   // the link, so a judge can reload the page without a connection.
@@ -178,7 +194,35 @@ export default function App() {
   const requiredRole: StaffRole | null = currentRole === "results" ? null : currentRole === "portal" ? "admin" : currentRole;
   const isAuthenticated = !requiredRole || !!session?.roles.includes(requiredRole);
   const isAdmin = !!session?.roles.includes("admin");
+
+  // Logging out of a portal brings back its passcode screen. A judge's name is
+  // freed for someone else first.
+  const handleLogOut = async () => {
+    if (!requiredRole) return;
+    if (requiredRole === "judge") {
+      if (myClaimedJudge) await handleReleaseJudge(myClaimedJudge).catch(() => {});
+      setSelectedJudgeId("");
+    }
+    await logoutRole(requiredRole).catch((err) => setActionError(err.message));
+  };
+
+  // Only the Admin has a Central Gateway to return to. Other portals sign out
+  // on the way back to it.
+  const returnToGateway = async () => {
+    if (currentRole !== "admin" && session?.roles.includes(currentRole as StaffRole)) {
+      await logoutRole(currentRole as StaffRole).catch(() => {});
+    }
+    window.location.href = "/?role=portal";
+  };
   const myClaimedJudge = session?.judgeName || "";
+  const isPracticeGateway = community?.status === "trial";
+  const gatewayBlock = community?.status === "trial" && (community.trialEndsAt || 0) <= now
+    ? "trial_ended"
+    : community?.status === "grace" && (community.graceEndsAt || 0) <= now ? "payment_needed" : null;
+  const hoursUntil = (time?: number) => {
+    const hours = Math.max(1, Math.ceil(((time || 0) - now) / 3600000));
+    return hours === 1 ? "1 hour" : `${hours} hours`;
+  };
   const isOnOpenRegistration = currentRole === "competitor" && !!session && isAuthenticated && !loading && settings.registrationEnabled !== false;
 
   // Live data arrives by itself, so the portals' refresh buttons have nothing to do.
@@ -438,6 +482,9 @@ export default function App() {
         batch.set(scoreDoc(heatId, id), { id, judgeId: judge, heatId, competitorBib, score, isCallback, timestamp: Date.now() });
       });
       await batch.commit();
+      // Submitted like a real judge's sheet, so a practice contest can be completed.
+      await waitForPendingWrites(db);
+      await apiRequest("/api/judge/finalize", { key: `${heatId}:${judge}`, name: judge });
     }
   };
 
@@ -474,6 +521,19 @@ export default function App() {
         />
 
         {/* Global Lost Connection / Loading banners */}
+        {session && isAdmin && !gatewayBlock && (community?.status === "trial" || community?.status === "grace") && (
+          <div id="gateway-plan-banner" className={`text-white text-xs py-2 px-4 flex items-center justify-center gap-3 flex-wrap text-center ${community.status === "trial" ? "bg-violet-700" : "bg-amber-600"}`}>
+            <span>
+              {community.status === "trial"
+                ? `Practice gateway · ${hoursUntil(community.trialEndsAt)} left`
+                : `There's a problem with your payment · ${hoursUntil(community.graceEndsAt)} to fix it before the gateway locks`}
+            </span>
+            <a href="/start/" className="px-3 py-1 rounded-lg bg-white/15 hover:bg-white/25 font-bold">
+              {community.status === "trial" ? "Subscribe" : "Fix billing"}
+            </a>
+          </div>
+        )}
+
         {session && isOffline && (
           <div id="offline-banner" className="bg-amber-600 text-white text-xs py-2 px-4 flex items-center justify-center gap-2 font-mono text-center">
             <AlertCircle className="w-4 h-4 animate-bounce flex-shrink-0" />
@@ -495,29 +555,6 @@ export default function App() {
 
         {/* Core Layout Stage */}
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-8">
-          {/* Only the Admin has a Central Gateway to return to */}
-          {currentRole !== "portal" && isAdmin && (
-            <div className="mb-6 flex justify-start">
-              <button
-                onClick={async () => {
-                  // Other portals sign out on the way back to the directory
-                  if (currentRole !== "admin" && session?.roles.includes(currentRole as StaffRole)) {
-                    await logoutRole(currentRole as StaffRole).catch(() => {});
-                  }
-                  window.location.href = "/?role=portal";
-                }}
-                className={`group flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl border transition-all ${
-                  isDarkMode
-                    ? "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
-                    : "bg-white border-slate-200 text-slate-500 hover:text-slate-800 hover:border-slate-300 shadow-sm"
-                }`}
-              >
-                <ArrowLeft className="w-3.5 h-3.5 transition-transform group-hover:-translate-x-0.5" />
-                Return to Portal Directory
-              </button>
-            </div>
-          )}
-
           {!isReady || isOpeningOwnerAdmin ? (
             <div className="flex flex-col items-center justify-center py-20 gap-4">
               <RefreshCw className="w-8 h-8 text-violet-500 animate-spin" />
@@ -535,6 +572,21 @@ export default function App() {
             </div>
           ) : !session ? (
             <GatewayConnect isDarkMode={isDarkMode} onConnect={connect} />
+          ) : gatewayBlock ? (
+            <div id="gateway-blocked" className="max-w-md w-full mx-auto my-12 p-8 rounded-3xl border border-violet-500/20 bg-violet-500/5 text-center">
+              <AlertCircle className="w-10 h-10 mx-auto text-violet-400 mb-4" />
+              <h2 className="text-lg font-bold tracking-tight">
+                {gatewayBlock === "trial_ended" ? "This practice gateway's 48 hours are over" : "This gateway's payment is overdue"}
+              </h2>
+              <p className="text-xs text-slate-400 mt-2 leading-relaxed">
+                {gatewayBlock === "trial_ended"
+                  ? "Subscribe to keep the gateway, its links and passcodes. Staff: ask your organizer."
+                  : "Update billing to open it again. Nothing has been deleted. Staff: ask your organizer."}
+              </p>
+              <a href="/start/" className="mt-5 inline-flex px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-sm font-bold">
+                {gatewayBlock === "trial_ended" ? "Subscribe" : "Fix billing"}
+              </a>
+            </div>
           ) : loading ? (
             <div className="flex flex-col items-center justify-center py-20 gap-4">
               <RefreshCw className="w-8 h-8 text-violet-500 animate-spin" />
@@ -561,6 +613,33 @@ export default function App() {
             />
           ) : (
             <div className="transition-all duration-300">
+              {requiredRole && (
+                <div id="portal-session-bar" className="mb-6 flex items-center justify-end gap-3 flex-wrap">
+                  <span className="text-xs text-slate-400">
+                    Signed in to <span className="font-semibold text-slate-300">{PORTAL_NAMES[currentRole as StaffRole | "portal"]}</span>
+                  </span>
+                  <button
+                    type="button"
+                    id="portal-logout-btn"
+                    onClick={handleLogOut}
+                    className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold border border-rose-500/40 text-rose-500 bg-rose-500/5 hover:bg-rose-500/15 transition-all cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    Log Out
+                  </button>
+                </div>
+              )}
+
+              {currentRole === "portal" && isAdmin && (
+                <OnboardingChecklist
+                  isDarkMode={isDarkMode}
+                  community={community}
+                  settings={settings}
+                  competitors={competitors}
+                  onUpdateSettings={handleUpdateSettings}
+                />
+              )}
+
               {currentRole === "portal" && isAdmin && (
                 <PlatformPortal
                   isDarkMode={isDarkMode}
@@ -604,6 +683,7 @@ export default function App() {
                   onRegister={handleRegisterCompetitor}
                   onUpdateCompetitor={handleUpdateCompetitor}
                   onDeleteCompetitor={handleDeleteCompetitor}
+                  isPractice={isPracticeGateway}
                   division={registrationDivision}
                   setDivision={setRegistrationDivision}
                   isDarkMode={isDarkMode}
@@ -648,6 +728,7 @@ export default function App() {
                 <GatewaySettings
                   isDarkMode={isDarkMode}
                   communityName={communityName}
+                  isNameFixed={!!community?.organizerEmail}
                   settings={settings}
                   onUpdateSettings={handleUpdateSettings}
                   onApplyToken={applyToken}
@@ -680,10 +761,19 @@ export default function App() {
         <footer className={`pt-6 px-4 border-t text-center text-[10px] font-mono ${isOnOpenRegistration ? "pb-20 lg:pb-6" : "pb-6"} ${
           isDarkMode ? "bg-slate-900/50 border-slate-900 text-slate-500" : "bg-white border-slate-200 text-slate-400"
         }`}>
-          {isOnOpenRegistration && <SampleDancersButton division={registrationDivision} onAdd={handleAddSampleDancers} />}
+          {isOnOpenRegistration && !isPracticeGateway && <SampleDancersButton division={registrationDivision} onAdd={handleAddSampleDancers} />}
           <div>WCS Real-Time Scoring Engine</div>
           <div className="mt-1 opacity-75">Designed with Desktop precision and Mobile optimized tactile controls</div>
-          {session && (
+          {session && isAdmin && currentRole !== "portal" ? (
+            <button
+              type="button"
+              id="return-to-gateway-btn"
+              onClick={returnToGateway}
+              className="mt-2 underline hover:text-slate-300 cursor-pointer"
+            >
+              Return To Gateway
+            </button>
+          ) : session && (
             <button
               type="button"
               id="leave-gateway-btn"

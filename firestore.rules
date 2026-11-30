@@ -20,7 +20,15 @@ service cloud.firestore {
         return request.auth != null
           && request.auth.token.communityId == communityId
           && request.auth.token.epoch == community().sessionEpoch
-          && community().status != "locked";
+          && gatewayOpen(community());
+      }
+
+      // A practice gateway closes after its 48 hours, and a lapsed subscription
+      // after its grace period, just as the API refuses them.
+      function gatewayOpen(record) {
+        return record.status != "locked"
+          && !(record.status == "trial" && record.get("trialEndsAt", 0) <= request.time.toMillis())
+          && !(record.status == "grace" && record.get("graceEndsAt", 0) <= request.time.toMillis());
       }
 
       function hasRole(role) {

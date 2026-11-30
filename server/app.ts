@@ -9,11 +9,13 @@ import { describeSheetsError, enqueueSheetJobs, integrationsRef } from "./result
 import { buildWorkbook } from "./results/workbook";
 import {
   assertNotRateLimited, clearFailedAttempts, communityRef, ensureGatewaySlug, formatGatewayCode, gatewayCodeRef, gatewaySlugRef,
-  generatePortalPass, isSamePass, issueSessionToken, newDeviceId, normalizeGatewayCode, PORTAL_PASS_ROLES, privateAuthRef,
+  generatePortalPass, getGatewayBlock, isSamePass, issueSessionToken, newDeviceId, normalizeGatewayCode, PORTAL_PASS_ROLES, privateAuthRef,
   recordFailedAttempt, rotateGatewayCode, setRolePasscode, STAFF_ROLES, verifyPasscode, type CommunityRecord, type Session
 } from "./gateway";
+import { handleStripeWebhook } from "./billing";
+import { registerOrganizerRoutes } from "./organizer";
 import { registerOwnerRoutes } from "./owner";
-import { autoPopulateHeats, blankSettings, HttpError, readCommunityState, sendError, setHeatStatus, withCommunitySettings, withCommunityState } from "./state";
+import { autoPopulateHeats, blankSettings, HttpError, makeSampleDancers, readCommunityState, sendError, setHeatStatus, withCommunitySettings, withCommunityState } from "./state";
 
 // Copies only the contest-entry fields present on `source`, clearing an
 // entry's details whenever it's unchecked.
@@ -78,9 +80,8 @@ async function authenticate(req: Request): Promise<Session> {
   if (!community || community.sessionEpoch !== token.epoch) {
     throw new HttpError(401, "This gateway's codes have changed. Please reconnect.", "session_expired");
   }
-  if (community.status === "locked") {
-    throw new HttpError(403, "This gateway's subscription has lapsed", "gateway_locked");
-  }
+  const block = getGatewayBlock(community);
+  if (block) throw block;
   return {
     uid: token.uid,
     communityId: token.communityId,
@@ -95,9 +96,8 @@ async function authenticate(req: Request): Promise<Session> {
 // their own links.
 async function getLinkSession(req: Request, communityId: string): Promise<Session> {
   const community = (await communityRef(communityId).get()).data() as CommunityRecord;
-  if (community.status === "locked") {
-    throw new HttpError(403, "This gateway's subscription has lapsed", "gateway_locked");
-  }
+  const block = getGatewayBlock(community);
+  if (block) throw block;
   const current = await authenticate(req).catch(() => null);
   return current?.communityId === communityId
     ? current
@@ -209,32 +209,29 @@ function deleteCompetitor(state: AppState, competitor: Competitor) {
   });
 }
 
-const SAMPLE_DANCERS_PER_ROLE = 5;
+const addSampleDancers = (state: AppState, division: string) =>
+  makeSampleDancers(state, division).forEach((dancer) => addCompetitor(state, dancer));
 
-// Sample dancers are named as such, so they can't be mistaken for real entries.
-function addSampleDancers(state: AppState, division: string) {
-  let nextBib = Math.max(0, ...state.competitors.map((c) => Number(c.bib)).filter(Number.isFinite)) + 1;
-  (["Lead", "Follow"] as const).forEach((role) => {
-    const label = role === "Lead" ? "Leader" : "Follower";
-    const existing = state.competitors.filter((c) => c.name.startsWith(`Sample ${label} `)).length;
-    for (let i = 1; i <= SAMPLE_DANCERS_PER_ROLE; i++) {
-      const number = existing + i;
-      addCompetitor(state, {
-        bib: String(nextBib++),
-        name: `Sample ${label} ${number}`,
-        email: `sample.${label.toLowerCase()}.${number}@example.com`,
-        division,
-        role,
-        checkedIn: false
-      });
-    }
-  });
+// A practice gateway keeps its sample dancers as they are, and allows one
+// dancer of the organizer's own to try Registration with.
+const isPracticeGateway = async (communityId: string) =>
+  ((await communityRef(communityId).get()).data() as CommunityRecord | undefined)?.status === "trial";
+
+function assertPracticeRegistration(state: AppState, competitor: Competitor | null) {
+  if (competitor?.isSample) {
+    throw new HttpError(403, "The practice gateway's sample dancers stay as they are. Add a dancer of your own to try editing.");
+  }
+  if (!competitor && state.competitors.some((c) => !c.isSample)) {
+    throw new HttpError(403, "The practice gateway allows one dancer of your own. Edit or delete that one, or subscribe to register more.");
+  }
 }
 
 export function createApp() {
   const app = express();
   app.set("trust proxy", 1);
   // A running list sends every completed contest with each Complete Contest.
+  // Stripe signs the exact bytes it sends, so its webhook reads the body raw.
+  app.post("/api/stripe/webhook", express.raw({ type: "application/json" }), handleStripeWebhook);
   app.use(express.json({ limit: "2mb" }));
 
   // Gateway access
@@ -251,9 +248,8 @@ export function createApp() {
       }
 
       const community = (await communityRef(gateway.communityId).get()).data() as CommunityRecord;
-      if (community.status === "locked") {
-        throw new HttpError(403, "This gateway's subscription has lapsed", "gateway_locked");
-      }
+      const block = getGatewayBlock(community);
+      if (block) throw block;
       res.json({
         token: await issueSessionToken({
           uid: newDeviceId(),
@@ -369,6 +365,9 @@ export function createApp() {
   app.post("/api/gateway/settings", secured(["admin"], async (req, session) => {
     const name = String(req.body.name || "").trim();
     if (!name) throw new HttpError(400, "Enter a community name");
+    // A signed-up community's name goes with its gateway code; only the owner renames it.
+    const community = (await communityRef(session.communityId).get()).data() as CommunityRecord;
+    if (community.organizerEmail) throw new HttpError(403, "Your community's name is set with its gateway. Contact SwingScore to change it.");
     await communityRef(session.communityId).update({ name });
     return { success: true };
   }));
@@ -419,6 +418,7 @@ export function createApp() {
   });
 
   registerOwnerRoutes(app);
+  registerOrganizerRoutes(app);
 
   // Results spreadsheet
   app.get("/api/sheets", secured(["admin"], async (_req, session) => {
@@ -529,7 +529,9 @@ export function createApp() {
       throw new HttpError(400, "Missing required competitor fields");
     }
 
+    const isPractice = await isPracticeGateway(session.communityId);
     const competitor = await withCommunityState(session.communityId, (state) => {
+      if (isPractice) assertPracticeRegistration(state, null);
       const newCompetitor: Competitor = {
         bib,
         name,
@@ -548,6 +550,9 @@ export function createApp() {
   app.post("/api/register/samples", secured(["competitor"], async (req, session) => {
     const division = String(req.body.division || "");
     if (!division) throw new HttpError(400, "Choose a division");
+    if (await isPracticeGateway(session.communityId)) {
+      throw new HttpError(403, "The practice gateway already has its sample dancers.");
+    }
     await withCommunityState(session.communityId, (state) => addSampleDancers(state, division));
     return { success: true };
   }));
@@ -577,6 +582,9 @@ export function createApp() {
       throw new HttpError(400, "Missing required competitor update fields");
     }
 
+    // Registration edits on a practice gateway follow its rules. A check-in
+    // sheet's changes (they carry a heatId) are part of running the contest.
+    const isPracticeEdit = !heatId && await isPracticeGateway(session.communityId);
     // Scores are stored per dancer, so a new bib has to reach them as well.
     const competitor = await withCommunityState(session.communityId, (state) => {
       if (oldBib !== newBib && state.competitors.some((c) => c.bib === newBib)) {
@@ -585,6 +593,7 @@ export function createApp() {
 
       const found = state.competitors.find((c) => c.bib === oldBib);
       if (!found) throw new HttpError(404, "Competitor not found");
+      if (isPracticeEdit) assertPracticeRegistration(state, found);
 
       // Validate the registration as it will be saved (edits may send only
       // some fields, e.g. a single entry's role) before touching the stored one.
@@ -611,9 +620,11 @@ export function createApp() {
     const { bib } = req.body;
     if (!bib) throw new HttpError(400, "Missing bib parameter");
 
+    const isPractice = await isPracticeGateway(session.communityId);
     await withCommunityState(session.communityId, (state) => {
       const found = state.competitors.find((c) => c.bib === bib);
       if (!found) throw new HttpError(404, "Competitor not found");
+      if (isPractice) assertPracticeRegistration(state, found);
       assertCanDelete(state, found);
       deleteCompetitor(state, found);
     }, { scores: "all" });
@@ -877,6 +888,9 @@ export function createApp() {
   }));
 
   app.post("/api/clear-all", secured(["admin"], async (_req, session) => {
+    if (await isPracticeGateway(session.communityId)) {
+      throw new HttpError(403, "The practice gateway keeps its sample dancers. Subscribing gives you a clean gateway.");
+    }
     await withCommunityState(session.communityId, (state) => {
       state.competitors = [];
       state.heats = [];

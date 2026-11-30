@@ -22,6 +22,8 @@ export interface Competitor {
   checkedIn: boolean;
   scratched?: boolean;
   heatStatus?: Record<string, HeatEntryStatus>;
+  // A practice gateway's ready-made dancers, which its Registration can't change.
+  isSample?: boolean;
   registryPoints?: number;
   // Optional second Jack & Jill entry in another division, with its own role
   // (e.g. lead in Advance and follow in Intermediate).
@@ -132,6 +134,9 @@ export interface AppSettings {
   // fields for that slot (live vs queued) become read-only until the
   // matching Reset button clears the slot back to defaults.
   contestConfigLocked?: boolean;
+  // The Central Gateway's getting-started steps: hidden, and the one ticked by hand.
+  onboardingDismissed?: boolean;
+  onboardingShared?: boolean;
   // Scoring Configuration was confirmed for the Live or Next contest. Once its
   // check-in sheet exists that step is done anyway.
   scoringConfirmed?: boolean;
@@ -227,7 +232,16 @@ export type ViewRole = "admin" | "coordinator" | "judge" | "competitor" | "resul
 // Registration portal, matching its ViewRole.
 export type StaffRole = "admin" | "judge" | "coordinator" | "scoring" | "competitor";
 
-export type GatewayStatus = "active" | "grace" | "locked";
+export type GatewayStatus = "trial" | "active" | "grace" | "locked";
+
+// The parts of a community's record its devices can read.
+export interface CommunityInfo {
+  name: string;
+  status: GatewayStatus;
+  trialEndsAt?: number;
+  graceEndsAt?: number;
+  organizerEmail?: string;
+}
 
 // A gateway as the platform owner's app sees it.
 export interface OwnerGateway {
@@ -236,6 +250,8 @@ export interface OwnerGateway {
   status: GatewayStatus;
   isMine: boolean;
   createdAt?: number;
+  organizerEmail?: string;
+  trialEndsAt?: number;
   gatewayCode: string;
   slug: string;
   passcodes: Partial<Record<StaffRole, string>>;

@@ -1794,7 +1794,7 @@ export default function AdminPanel({
     setLoading(true);
     try {
       await onSimulateScores(settings.currentHeatId);
-      alert("Simulated scores generated successfully for 3 judges!");
+      alert("Simulated judges have scored and submitted their sheets.");
     } catch (err) {
       alert("Failed to simulate scores.");
     } finally {

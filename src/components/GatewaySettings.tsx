@@ -6,6 +6,8 @@ import { apiRequest } from "../utils/api";
 interface GatewaySettingsProps {
   isDarkMode: boolean;
   communityName: string;
+  // A signed-up community's name is set with its gateway code.
+  isNameFixed?: boolean;
   settings: AppSettings;
   onUpdateSettings: (newSettings: Partial<AppSettings>) => Promise<void>;
   onApplyToken: (token: string) => Promise<void>;
@@ -21,7 +23,7 @@ export const ROLE_LABELS: { role: StaffRole; label: string }[] = [
 
 const SIGN_OUT_WARNING = "This signs out every device connected to your gateway, including judges and floor coordinators. Everyone will need the new code to reconnect.";
 
-export default function GatewaySettings({ isDarkMode, communityName, settings, onUpdateSettings, onApplyToken }: GatewaySettingsProps) {
+export default function GatewaySettings({ isDarkMode, communityName, isNameFixed = false, settings, onUpdateSettings, onApplyToken }: GatewaySettingsProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [gatewayCode, setGatewayCode] = useState("");
   const [nameInput, setNameInput] = useState(communityName);
@@ -70,7 +72,7 @@ export default function GatewaySettings({ isDarkMode, communityName, settings, o
   };
 
   const saveDetails = () => run(async () => {
-    await apiRequest("/api/gateway/settings", { name: nameInput });
+    if (!isNameFixed) await apiRequest("/api/gateway/settings", { name: nameInput });
     await onUpdateSettings({ eventName: eventInput.trim() });
     return "Details saved.";
   });
@@ -133,7 +135,8 @@ export default function GatewaySettings({ isDarkMode, communityName, settings, o
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label htmlFor="community-name-input" className={labelClass}>Community Name</label>
-              <input id="community-name-input" value={nameInput} onChange={(e) => setNameInput(e.target.value)} className={inputClass} />
+              <input id="community-name-input" value={nameInput} readOnly={isNameFixed} onChange={(e) => setNameInput(e.target.value)} className={`${inputClass} ${isNameFixed ? "opacity-60 cursor-not-allowed" : ""}`} />
+              {isNameFixed && <p className="mt-1 text-[10px] text-slate-400">Set with your gateway when you signed up. Contact SwingScore to change it.</p>}
             </div>
             <div>
               <label htmlFor="event-name-input" className={labelClass}>Event Name</label>

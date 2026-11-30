@@ -19,9 +19,20 @@ export interface ContestSheet {
 
 const STYLE_LABELS = { raw: "Raw Score", placement: "Placement", callback: "Callback" };
 
-// Both Google Sheets and Excel refuse these characters in a tab name.
-export const toTabTitle = (name: string, maxLength: number) =>
-  name.replace(/[[\]*?:/\\]/g, "-").trim().slice(0, maxLength).trim() || "Contest";
+// Excel refuses these characters in a tab name. Google Sheets accepts "/", so
+// it keeps the date as written.
+export const EXCEL_FORBIDDEN = /[[\]*?:/\\]/g;
+export const SHEETS_FORBIDDEN = /[[\]*?:\\]/g;
+export const toTabTitle = (name: string, maxLength: number, forbidden: RegExp = EXCEL_FORBIDDEN) =>
+  name.replace(forbidden, "-").trim().slice(0, maxLength).trim() || "Contest";
+
+// Tabs start with the month and day the contest was completed, so a season of
+// events sorts itself out: "10/31 Novice Jack & Jill - Prelim".
+function getTabTitle(contest: CompletedContestResult): string {
+  const completed = new Date(contest.completedAt || "");
+  if (Number.isNaN(completed.getTime())) return contest.name;
+  return `${completed.getMonth() + 1}/${completed.getDate()} ${contest.name}`;
+}
 
 function getJudgeMark(result: CompetitorResult, judgeId: string, judgingStyle: string): SheetCell {
   const mark = result.scoresByJudge[judgeId];
@@ -129,7 +140,7 @@ export function buildContestSheet(contest: CompletedContestResult, heat: Heat, s
 
   return {
     heatId: contest.heatId,
-    title: contest.name,
+    title: getTabTitle(contest),
     rows,
     headerRows,
     summaryRow: [dateTime, event, contest.name, contest.division, contestType, contest.heatType, "Published", contest.heatId]

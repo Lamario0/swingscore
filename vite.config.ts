@@ -16,6 +16,7 @@ export default defineConfig(() => {
         input: {
           main: path.resolve(configDir, "index.html"),
           owner: path.resolve(configDir, "owner/index.html"),
+          start: path.resolve(configDir, "start/index.html"),
         },
       },
     },
@@ -34,7 +35,8 @@ export default defineConfig(() => {
       // default watch scope covers. Vite doesn't hot-reload it (it isn't imported by any
       // module), so this exclusion is just hygiene: it keeps the dev watcher from doing
       // needless work reacting to a file that changes on almost every user action.
-      watch: process.env.DISABLE_HMR === 'true' ? null : { ignored: ['**/data.json'] },
+      // apps/ holds the owner apps' builds, whose files are locked while they package.
+      watch: process.env.DISABLE_HMR === 'true' ? null : { ignored: ['**/data.json', '**/apps/**', '**/emulator-data/**'] },
     },
   };
 });

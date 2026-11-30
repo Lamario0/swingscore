@@ -3,7 +3,7 @@ import { promisify } from "util";
 import { FieldValue } from "firebase-admin/firestore";
 import type { GatewayStatus, StaffRole } from "../src/types";
 import { adminAuth, adminDb } from "./firebaseAdmin";
-import { blankSettings, HttpError, saveCommunityState } from "./state";
+import { blankSettings, HttpError, practiceState, saveCommunityState } from "./state";
 
 const scryptAsync = promisify(scrypt) as (password: string, salt: string, keylen: number) => Promise<Buffer>;
 
@@ -28,7 +28,29 @@ export interface CommunityRecord {
   createdAt?: number;
   // The platform owner's own community, which their app can open as Admin.
   isOwnerCommunity?: boolean;
+  // Self-service gateways belong to the email that signed up for them.
+  organizerEmail?: string;
+  trialEndsAt?: number;
+  graceEndsAt?: number;
 }
+
+export const TRIAL_LENGTH_MS = 48 * 60 * 60 * 1000;
+
+// Why a gateway can't be used right now, if it can't. A practice gateway past
+// its 48 hours, or a lapsed subscription past its grace period, counts as locked.
+export function getGatewayBlock(community: CommunityRecord, now = Date.now()): HttpError | null {
+  if (community.status === "locked") return new HttpError(403, "This gateway's subscription has lapsed", "gateway_locked");
+  if (community.status === "trial" && (community.trialEndsAt || 0) <= now) {
+    return new HttpError(403, "This practice gateway's 48 hours are over. Subscribe to keep using it.", "trial_ended");
+  }
+  if (community.status === "grace" && (community.graceEndsAt || 0) <= now) {
+    return new HttpError(403, "This gateway's payment is overdue. Update billing to keep using it.", "payment_needed");
+  }
+  return null;
+}
+
+export const isExpiredTrial = (community: CommunityRecord, now = Date.now()) =>
+  community.status === "trial" && (community.trialEndsAt || 0) <= now;
 
 // Read aloud and typed on phones, so no characters that look alike (0/O, 1/I/L).
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -105,7 +127,10 @@ export function ensureGatewaySlug(communityId: string): Promise<string> {
 
 // Creates a community with empty data. Passcodes stay readable in private/auth,
 // which only the server can reach, so the Admin can look them up and pass them on.
-export async function createCommunity(name: string) {
+// A gateway signed up for on the start page belongs to its organizer's email. It
+// starts as a 48-hour practice gateway, or straight away as a paid one.
+export async function createCommunity(name: string, options: { organizerEmail?: string; isPaid?: boolean } = {}) {
+  const isPractice = !!options.organizerEmail && !options.isPaid;
   const communityId = randomUUID();
   const gatewayCode = randomCode(8);
   const slug = generateGatewaySlug(name);
@@ -115,13 +140,20 @@ export async function createCommunity(name: string) {
   );
 
   const batch = adminDb.batch();
-  const community: CommunityRecord = { name, status: "active", sessionEpoch: 1, createdAt: Date.now() };
+  const community: CommunityRecord = {
+    name,
+    status: isPractice ? "trial" : "active",
+    sessionEpoch: 1,
+    createdAt: Date.now(),
+    ...(options.organizerEmail ? { organizerEmail: options.organizerEmail } : {}),
+    ...(isPractice ? { trialEndsAt: Date.now() + TRIAL_LENGTH_MS } : {})
+  };
   batch.set(communityRef(communityId), community);
   batch.set(privateAuthRef(communityId), { gatewayCode, slug, passcodes: hashes, readablePasscodes: passcodes });
   batch.set(gatewayCodeRef(gatewayCode), { communityId });
   batch.set(gatewaySlugRef(slug), { communityId });
   await batch.commit();
-  await saveCommunityState(communityId, { competitors: [], heats: [], scores: [], settings: blankSettings() });
+  await saveCommunityState(communityId, isPractice ? practiceState() : { competitors: [], heats: [], scores: [], settings: blankSettings() });
 
   return { communityId, gatewayCode: formatGatewayCode(gatewayCode), slug, passcodes };
 }
@@ -154,6 +186,15 @@ export function recordFailedAttempt(key: string) {
 export const clearFailedAttempts = (key: string) => rateLimitRef(key).delete();
 
 export const generateGatewayCode = () => randomCode(8);
+
+// Removes a community and everything that points to it.
+export async function deleteCommunity(communityId: string) {
+  await adminDb.recursiveDelete(communityRef(communityId));
+  for (const name of ["gatewayCodes", "gatewaySlugs"]) {
+    const links = await adminDb.collection(name).where("communityId", "==", communityId).get();
+    await Promise.all(links.docs.map((doc) => doc.ref.delete()));
+  }
+}
 
 export const generatePasscode = () => randomCode(6);
 
