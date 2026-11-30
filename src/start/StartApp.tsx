@@ -211,7 +211,7 @@ export default function StartApp() {
               <Sparkles className="w-9 h-9 mx-auto text-violet-400" />
               <h2 className="mt-3 text-2xl font-extrabold tracking-tight">Try SwingScore free for 48 hours</h2>
               <p className="mt-2 text-sm text-slate-400 leading-relaxed">
-                Get a practice gateway with sample dancers and judges, and run a whole contest from check-in to published results. Then subscribe for $15 a month or $40 a year.
+                Get a practice gateway with sample dancers and judges, and run a whole contest from check-in to published results. Like what you tried? Subscribe for only $15 a month or $40 a year.
               </p>
             </div>
             <div className={`${cardClass} space-y-4`}>
