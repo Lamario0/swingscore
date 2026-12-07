@@ -58,23 +58,51 @@ export function blankSettings(): AppSettings {
 
 const SAMPLE_DANCERS_PER_ROLE = 5;
 
-// Sample dancers are named as such, so they can't be mistaken for real entries.
-// A practice gateway's are marked, so its Registration can't change them.
+const SAMPLE_FIRST_NAMES = [
+  "Ava", "Ben", "Carmen", "Dante", "Elena", "Felix", "Grace", "Hugo", "Iris", "Jonah", "Kira", "Leo", "Maya", "Nico",
+  "Olivia", "Pablo", "Quinn", "Rosa", "Sam", "Tessa", "Uma", "Victor", "Wren", "Xavier", "Yara", "Zane", "Alex", "Brooke",
+  "Caleb", "Daisy", "Eli", "Fiona", "Gabe", "Hana", "Isaac", "Jade", "Kai", "Lena", "Marco", "Nora", "Owen", "Priya",
+  "Reese", "Sofia", "Theo", "Vera", "Wes", "Zoe", "Jordan", "Riley", "Morgan", "Casey", "Drew", "Avery", "Jamie", "Taylor"
+];
+const SAMPLE_LAST_NAMES = [
+  "Alvarez", "Bennett", "Chen", "Delgado", "Ellis", "Foster", "Garcia", "Hayes", "Ito", "Jensen", "Kim", "Lopez",
+  "Moreno", "Nguyen", "Okafor", "Patel", "Quinn", "Reyes", "Silva", "Turner", "Usman", "Vargas", "Walsh", "Young",
+  "Zhang", "Brooks", "Castillo", "Dawson", "Fischer", "Grant", "Harper", "Khan", "Lambert", "Mendez", "Novak", "Ortiz",
+  "Price", "Rossi", "Sato", "Tanaka", "Vega", "Wallace", "Bishop", "Cruz", "Diaz", "Flores", "Morgan", "Rivera"
+];
+
+const pick = <T,>(list: T[]) => list[Math.floor(Math.random() * list.length)];
+
+// Sample dancers get random first and last names, none repeating a dancer
+// already in the event. A practice gateway's are marked with isSample, so its
+// Registration can't change them.
 export function makeSampleDancers(state: AppState, division: string, isSample = false): Competitor[] {
   let nextBib = Math.max(0, ...state.competitors.map((c) => Number(c.bib)).filter(Number.isFinite)) + 1;
-  return (["Lead", "Follow"] as const).flatMap((role) => {
-    const label = role === "Lead" ? "Leader" : "Follower";
-    const existing = state.competitors.filter((c) => c.name.startsWith(`Sample ${label} `)).length;
-    return Array.from({ length: SAMPLE_DANCERS_PER_ROLE }, (_, i): Competitor => ({
-      bib: String(nextBib++),
-      name: `Sample ${label} ${existing + i + 1}`,
-      email: `sample.${label.toLowerCase()}.${existing + i + 1}@example.com`,
-      division,
-      role,
-      checkedIn: false,
-      ...(isSample ? { isSample: true } : {})
-    }));
-  });
+  const usedNames = new Set(state.competitors.map((c) => c.name.toLowerCase()));
+  const randomName = () => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const name = `${pick(SAMPLE_FIRST_NAMES)} ${pick(SAMPLE_LAST_NAMES)}`;
+      if (!usedNames.has(name.toLowerCase())) return name;
+    }
+    // Practically never reached: over 2,600 combinations.
+    return `${pick(SAMPLE_FIRST_NAMES)} ${pick(SAMPLE_LAST_NAMES)} ${nextBib}`;
+  };
+  return (["Lead", "Follow"] as const).flatMap((role) =>
+    Array.from({ length: SAMPLE_DANCERS_PER_ROLE }, (): Competitor => {
+      const bib = String(nextBib++);
+      const name = randomName();
+      usedNames.add(name.toLowerCase());
+      return {
+        bib,
+        name,
+        email: `${name.toLowerCase().replace(/[^a-z0-9]+/g, ".")}.${bib}@example.com`,
+        division,
+        role,
+        checkedIn: false,
+        ...(isSample ? { isSample: true } : {})
+      };
+    })
+  );
 }
 
 // A new practice gateway: sample dancers in two divisions and a judging panel,

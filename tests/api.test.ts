@@ -8,7 +8,7 @@ import { connectAuthEmulator, getAuth, signInWithCustomToken, type Auth } from "
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb } from "../server/firebaseAdmin";
 import { createApp } from "../server/app";
-import { createCommunity } from "../server/gateway";
+import { communityRef, createCommunity } from "../server/gateway";
 import ExcelJS from "exceljs";
 import Stripe from "stripe";
 import { lockLapsedGateways } from "../server/billing";
@@ -451,6 +451,25 @@ test("the owner locks, unlocks and renames a gateway", async () => {
   assert.deepEqual(actions.sort(), ["rename", "status:active", "status:locked"]);
 });
 
+test("the owner deletes a gateway only with its name typed back", async () => {
+  const community = await createCommunity("Owner Delete");
+  const id = community.communityId;
+  const admin = await signedInAdmin(community);
+  assert.equal((await admin.call(`/api/owner/gateways/${id}/delete`, { confirmName: "Owner Delete" })).status, 403);
+
+  const owner = await ownerDevice();
+  assert.equal((await owner.call(`/api/owner/gateways/${id}/delete`, {})).status, 400);
+  assert.equal((await owner.call(`/api/owner/gateways/${id}/delete`, { confirmName: "owner delete" })).status, 400);
+  assert.ok((await communityRef(id).get()).exists, "a wrong name deletes nothing");
+
+  await owner.ok(`/api/owner/gateways/${id}/delete`, { confirmName: "Owner Delete" });
+  assert.equal((await communityRef(id).get()).exists, false);
+  assert.equal((await postFrom("198.51.100.2", "/api/gateway/connect", { code: community.gatewayCode })).status, 404);
+  const { gateways } = await owner.ok("/api/owner/gateways", {}, "GET");
+  assert.ok(!gateways.some((g: any) => g.communityId === id));
+  assert.equal((await owner.call(`/api/owner/gateways/${id}/delete`, { confirmName: "Owner Delete" })).status, 404);
+});
+
 test("Open Admin portal works once, briefly, and only for the owner's own community", async () => {
   const community = await createCommunity("Owner Home");
   const id = community.communityId;
@@ -800,8 +819,10 @@ test("sample dancers are 5 leaders and 5 followers on unused bibs", async () => 
   await device.ok("/api/register/samples", { division: "Intermediate" });
 
   const { competitors } = await readState(community.communityId);
-  const samples = competitors.filter((c) => c.name.startsWith("Sample "));
+  const samples = competitors.filter((c) => c.bib !== "100");
   assert.equal(samples.length, 20);
+  assert.ok(samples.every((c) => /^\S+ \S+$/.test(c.name) && !c.name.startsWith("Sample ")), "samples get random first and last names");
+  assert.ok(samples.every((c) => c.name !== "Ann"));
   assert.equal(samples.filter((c) => c.role === "Lead").length, 10);
   assert.equal(samples.filter((c) => c.role === "Follow").length, 10);
   assert.ok(samples.every((c) => c.division === "Intermediate"));

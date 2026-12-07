@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { GoogleAuthProvider, onIdTokenChanged, signInWithCredential, signInWithPopup, signOut } from "firebase/auth";
 import {
   AlertCircle, Check, ChevronDown, ChevronUp, Copy, ExternalLink, Eye, EyeOff, KeyRound, Lock, LogOut, Mail, Pencil,
-  Plus, RefreshCw, Search, Share2, ShieldCheck, Unlock, X
+  Plus, RefreshCw, Search, Share2, ShieldCheck, Trash2, Unlock, X
 } from "lucide-react";
 import type { OwnerGateway, StaffRole } from "../types";
 import { copyText } from "../utils/clipboard";
@@ -132,9 +132,10 @@ interface GatewayCardProps {
   gateway: OwnerGateway;
   isNew: boolean;
   onChange: (gateway: OwnerGateway) => void;
+  onDelete: (communityId: string) => void;
 }
 
-function GatewayCard({ gateway, isNew, onChange }: GatewayCardProps) {
+function GatewayCard({ gateway, isNew, onChange, onDelete }: GatewayCardProps) {
   const [isOpen, setIsOpen] = useState(isNew);
   const [isCodeShown, setIsCodeShown] = useState(isNew);
   const [arePasscodesShown, setArePasscodesShown] = useState(isNew);
@@ -159,6 +160,29 @@ function GatewayCard({ gateway, isNew, onChange }: GatewayCardProps) {
     } catch (err: any) {
       setNote({ text: err.message, isError: true });
     } finally {
+      setBusy("");
+    }
+  };
+
+  // Deleting can't be undone, so the name has to be typed back.
+  const deleteGateway = async () => {
+    const typed = window.prompt(
+      `Delete ${gateway.name} for good? Its dancers, contests, scores, gateway code, links and passcodes are all removed, and every device is signed out. This can't be undone.` +
+      (gateway.organizerEmail && gateway.status !== "trial" ? `\n\nIf ${gateway.organizerEmail} has a subscription, cancel it in Stripe too: deleting doesn't stop billing.` : "") +
+      `\n\nType the gateway's name to confirm:`
+    );
+    if (typed === null) return;
+    if (typed.trim() !== gateway.name) {
+      setNote({ text: "The name didn't match, so nothing was deleted.", isError: true });
+      return;
+    }
+    setBusy("Deleting");
+    setNote(null);
+    try {
+      await ownerRequest(`${base}/delete`, { confirmName: typed.trim() });
+      onDelete(gateway.communityId);
+    } catch (err: any) {
+      setNote({ text: err.message, isError: true });
       setBusy("");
     }
   };
@@ -359,6 +383,15 @@ function GatewayCard({ gateway, isNew, onChange }: GatewayCardProps) {
                   <Pencil className="w-3.5 h-3.5" />
                   Rename
                 </button>
+                <button
+                  type="button"
+                  disabled={!!busy}
+                  onClick={deleteGateway}
+                  className={`${buttonClass} text-rose-500 hover:text-rose-600 hover:border-rose-500/40`}
+                >
+                  <Trash2 className={`w-3.5 h-3.5 ${busy === "Deleting" ? "animate-pulse" : ""}`} />
+                  Delete
+                </button>
               </div>
             )}
 
@@ -477,6 +510,8 @@ export default function OwnerApp() {
 
   const replaceGateway = (updated: OwnerGateway) =>
     setGateways((prev) => (prev || []).map((g) => (g.communityId === updated.communityId ? updated : g)));
+  const removeGateway = (communityId: string) =>
+    setGateways((prev) => (prev || []).filter((g) => g.communityId !== communityId));
 
   const term = search.trim().toLowerCase();
   const shownGateways = (gateways || []).filter((g) =>
@@ -575,7 +610,7 @@ export default function OwnerApp() {
               <div id="gateway-list" className="space-y-3">
                 {shownGateways.map((gateway) => (
                   <React.Fragment key={gateway.communityId}>
-                    <GatewayCard gateway={gateway} isNew={gateway.communityId === newGatewayId} onChange={replaceGateway} />
+                    <GatewayCard gateway={gateway} isNew={gateway.communityId === newGatewayId} onChange={replaceGateway} onDelete={removeGateway} />
                   </React.Fragment>
                 ))}
                 {gateways && shownGateways.length === 0 && (

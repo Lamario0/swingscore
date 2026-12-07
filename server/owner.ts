@@ -2,7 +2,7 @@ import type { Express, Request, Response } from "express";
 import type { GatewayStatus, OwnerGateway, StaffRole } from "../src/types";
 import { adminAuth, adminDb } from "./firebaseAdmin";
 import {
-  communityRef, createCommunity, ensureGatewaySlug, formatGatewayCode, generateOwnerAdminPass, generatePasscode, privateAuthRef,
+  communityRef, createCommunity, deleteCommunity, ensureGatewaySlug, formatGatewayCode, generateOwnerAdminPass, generatePasscode, privateAuthRef,
   rotateGatewayCode, setRolePasscode, STAFF_ROLES, TRIAL_LENGTH_MS, type CommunityRecord
 } from "./gateway";
 import { HttpError, sendError } from "./state";
@@ -139,6 +139,19 @@ export function registerOwnerRoutes(app: Express) {
     await communityRef(req.params.id).update({ trialEndsAt: Math.max(Date.now(), community.trialEndsAt || 0) + TRIAL_LENGTH_MS });
     await logOwnerAction(owner, "extend-trial", req.params.id);
     return { gateway: await readGateway(req.params.id) };
+  }));
+
+  // Removes a gateway for good: its dancers, contests, scores, code, links and
+  // passcodes. The owner console asks for the name typed back first, and the
+  // server checks it too, so a stray request can't delete the wrong one.
+  app.post("/api/owner/gateways/:id/delete", ownerRoute(async (req, owner) => {
+    const community = await readCommunity(req.params.id);
+    if (String(req.body.confirmName || "").trim() !== community.name) {
+      throw new HttpError(400, "Type the gateway's name exactly to delete it");
+    }
+    await deleteCommunity(req.params.id);
+    await logOwnerAction(owner, "delete", req.params.id);
+    return { deleted: req.params.id };
   }));
 
   // Only the owner's own community opens this way; customers' gateways stay theirs.
