@@ -9,6 +9,8 @@ import { copyText } from "../utils/clipboard";
 import { getPortalLink, LINKED_PORTALS, type LinkedPortal } from "../utils/portalLinks";
 import { emailDraft, getNativeGoogleIdToken, openExternal, platform, shareText } from "./native";
 import { ownerAuth, ownerRequest } from "./ownerApi";
+import ActivityLog from "./ActivityLog";
+import DataTransfer from "./DataTransfer";
 
 const ROLES: { role: StaffRole; label: string }[] = [
   { role: "admin", label: "Admin" },
@@ -131,11 +133,13 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 interface GatewayCardProps {
   gateway: OwnerGateway;
   isNew: boolean;
+  // The other gateways, which this one's data can be copied from.
+  others: OwnerGateway[];
   onChange: (gateway: OwnerGateway) => void;
   onDelete: (communityId: string) => void;
 }
 
-function GatewayCard({ gateway, isNew, onChange, onDelete }: GatewayCardProps) {
+function GatewayCard({ gateway, isNew, others, onChange, onDelete }: GatewayCardProps) {
   const [isOpen, setIsOpen] = useState(isNew);
   const [isCodeShown, setIsCodeShown] = useState(isNew);
   const [arePasscodesShown, setArePasscodesShown] = useState(isNew);
@@ -143,9 +147,11 @@ function GatewayCard({ gateway, isNew, onChange, onDelete }: GatewayCardProps) {
   const [resetRole, setResetRole] = useState<StaffRole>("admin");
   const [newName, setNewName] = useState<string | null>(null);
   const [busy, setBusy] = useState("");
+  const [isLogShown, setIsLogShown] = useState(false);
+  const [isDataShown, setIsDataShown] = useState(false);
   const [note, setNote] = useState<{ text: string; isError: boolean } | null>(null);
   const isLocked = gateway.status === "locked";
-  const isTrialOver = gateway.status === "trial" && (gateway.trialEndsAt || 0) <= Date.now();
+  const isTrialOver = gateway.status === "trial" && !!gateway.trialEndsAt && gateway.trialEndsAt <= Date.now();
   const status = isTrialOver ? "trialOver" : gateway.status;
   const base = `/api/owner/gateways/${gateway.communityId}`;
 
@@ -433,6 +439,41 @@ function GatewayCard({ gateway, isNew, onChange, onDelete }: GatewayCardProps) {
             {gateway.createdAt && (
               <p className="text-[10px] text-slate-500">Created {new Date(gateway.createdAt).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}</p>
             )}
+            {gateway.status === "trial" && (
+              <p id={`trial-clock-${gateway.communityId}`} className="text-[10px] text-slate-500">
+                {gateway.trialEndsAt
+                  ? `Practice ${gateway.trialEndsAt <= Date.now() ? "ended" : "ends"} ${new Date(gateway.trialEndsAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`
+                  : "Practice hasn't started: its 48 hours start at the first sign-in"}
+              </p>
+            )}
+          </section>
+
+          <section>
+            <button
+              type="button"
+              id={`data-toggle-${gateway.communityId}`}
+              onClick={() => setIsDataShown(!isDataShown)}
+              aria-expanded={isDataShown}
+              className="w-full flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-slate-500 mb-1.5 cursor-pointer"
+            >
+              Move data
+              {isDataShown ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+            {isDataShown && <DataTransfer gateway={gateway} others={others} onChange={onChange} />}
+          </section>
+
+          <section>
+            <button
+              type="button"
+              id={`activity-log-toggle-${gateway.communityId}`}
+              onClick={() => setIsLogShown(!isLogShown)}
+              aria-expanded={isLogShown}
+              className="w-full flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-slate-500 mb-1.5 cursor-pointer"
+            >
+              Activity log
+              {isLogShown ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+            {isLogShown && <ActivityLog communityId={gateway.communityId} />}
           </section>
         </div>
       )}
@@ -610,7 +651,13 @@ export default function OwnerApp() {
               <div id="gateway-list" className="space-y-3">
                 {shownGateways.map((gateway) => (
                   <React.Fragment key={gateway.communityId}>
-                    <GatewayCard gateway={gateway} isNew={gateway.communityId === newGatewayId} onChange={replaceGateway} onDelete={removeGateway} />
+                    <GatewayCard
+                      gateway={gateway}
+                      isNew={gateway.communityId === newGatewayId}
+                      others={(gateways || []).filter((other) => other.communityId !== gateway.communityId)}
+                      onChange={replaceGateway}
+                      onDelete={removeGateway}
+                    />
                   </React.Fragment>
                 ))}
                 {gateways && shownGateways.length === 0 && (

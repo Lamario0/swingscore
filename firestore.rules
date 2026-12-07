@@ -23,11 +23,12 @@ service cloud.firestore {
           && gatewayOpen(community());
       }
 
-      // A practice gateway closes after its 48 hours, and a lapsed subscription
+      // A practice gateway closes after its 48 hours (counted from its first
+      // sign-in), and a lapsed subscription
       // after its grace period, just as the API refuses them.
       function gatewayOpen(record) {
         return record.status != "locked"
-          && !(record.status == "trial" && record.get("trialEndsAt", 0) <= request.time.toMillis())
+          && !(record.status == "trial" && record.get("trialEndsAt", null) != null && record.trialEndsAt <= request.time.toMillis())
           && !(record.status == "grace" && record.get("graceEndsAt", 0) <= request.time.toMillis());
       }
 

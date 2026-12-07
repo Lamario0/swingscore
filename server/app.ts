@@ -1,4 +1,5 @@
 import express, { type Request, type Response } from "express";
+import { describeBody, logEvent, shortDevice } from "./activityLog";
 import { FieldValue } from "firebase-admin/firestore";
 import { CONTEST_ENTRY_KEYS, type AppSettings, type AppState, type Competitor, type Heat, type StaffRole } from "../src/types";
 import { applyAlternatePromotions, getAlternatePromotions } from "../src/utils/alternates";
@@ -11,7 +12,7 @@ import { buildWorkbook } from "./results/workbook";
 import {
   assertNotRateLimited, clearFailedAttempts, communityRef, ensureGatewaySlug, formatGatewayCode, gatewayCodeRef, gatewaySlugRef,
   generatePortalPass, getGatewayBlock, isSamePass, issueSessionToken, newDeviceId, normalizeGatewayCode, PORTAL_PASS_ROLES, privateAuthRef,
-  recordFailedAttempt, rotateGatewayCode, setRolePasscode, STAFF_ROLES, verifyPasscode, type CommunityRecord, type Session
+  recordFailedAttempt, rotateGatewayCode, setRolePasscode, STAFF_ROLES, startTrialClock, verifyPasscode, type CommunityRecord, type Session
 } from "./gateway";
 import { handleStripeWebhook } from "./billing";
 import { registerOrganizerRoutes } from "./organizer";
@@ -98,12 +99,34 @@ async function authenticate(req: Request): Promise<Session> {
 async function getLinkSession(req: Request, communityId: string): Promise<Session> {
   const community = (await communityRef(communityId).get()).data() as CommunityRecord;
   const block = getGatewayBlock(community);
-  if (block) throw block;
+  if (block) {
+    await logEvent(communityId, { level: "warn", kind: "sign-in", message: `Sign-in refused: ${block.message}`, route: req.path, status: block.status });
+    throw block;
+  }
   const current = await authenticate(req).catch(() => null);
   return current?.communityId === communityId
     ? current
     : { uid: newDeviceId(), communityId, roles: [], epoch: community.sessionEpoch };
 }
+
+// A device got into the gateway: the first time anyone does, a practice
+// gateway's 48 hours start. Both go in the activity log.
+async function noteSignIn(req: Request, session: Session, how: string) {
+  const trialEndsAt = await startTrialClock(session.communityId).catch((error) => {
+    console.error("Couldn't start the practice clock", error);
+    return null;
+  });
+  if (trialEndsAt) {
+    await logEvent(session.communityId, {
+      level: "info", kind: "trial", message: `First sign-in: the practice gateway's 48 hours started (ends ${new Date(trialEndsAt).toISOString()})`
+    });
+  }
+  await logEvent(session.communityId, { level: "info", kind: "sign-in", message: how, route: req.path, ...whoFor(session) });
+}
+
+const PORTAL_NAMES: Record<string, string> = {
+  admin: "Admin", judge: "Judge", coordinator: "Floor Coordinator", scoring: "Scoring", competitor: "Registration"
+};
 
 const addRole = (roles: StaffRole[], role: StaffRole) => (roles.includes(role) ? roles : [...roles, role]);
 
@@ -116,15 +139,41 @@ function assertAllowed(session: Session, allowedRoles: StaffRole[]) {
   if (!isAllowed) throw new HttpError(403, "Your portal doesn't have access to this");
 }
 
+// Every change a portal makes, and every request refused or failed, goes in the
+// community's activity log. Reads that worked aren't kept. The log is written
+// before the response goes, since a function's work after it can be cut off.
 const secured = (allowedRoles: StaffRole[], handler: Handler) => async (req: Request, res: Response) => {
+  let session: Session | null = null;
   try {
-    const session = await authenticate(req);
+    session = await authenticate(req);
     assertAllowed(session, allowedRoles);
-    res.json(await handler(req, session));
+    const result = await handler(req, session);
+    if (req.method !== "GET" && !QUIET_ROUTES.includes(req.path)) {
+      await logEvent(session.communityId, {
+        level: "info", kind: "api", message: `${req.path} done`, route: req.path, status: 200,
+        ...whoFor(session), details: describeBody(req.body)
+      });
+    }
+    res.json(result);
   } catch (error) {
+    if (session) {
+      const status = error instanceof HttpError ? error.status : 500;
+      await logEvent(session.communityId, {
+        level: status >= 500 ? "error" : "warn", kind: "api",
+        message: error instanceof HttpError ? error.message : `Unexpected error: ${String((error as Error)?.message || error)}`,
+        route: req.path, status, ...whoFor(session), details: describeBody(req.body)
+      });
+    }
     sendError(res, error);
   }
 };
+
+// Routes that write their own, clearer log line.
+const QUIET_ROUTES = ["/api/log/client", "/api/gateway/role-login"];
+
+const whoFor = (session: Session) => ({
+  roles: session.roles, judgeName: session.judgeName, device: shortDevice(session.uid)
+});
 
 function renameBibInState(state: AppState, oldBib: string, newBib: string) {
   state.heats.forEach((heat) => {
@@ -263,6 +312,8 @@ export function createApp() {
   // A running list sends every completed contest with each Complete Contest.
   // Stripe signs the exact bytes it sends, so its webhook reads the body raw.
   app.post("/api/stripe/webhook", express.raw({ type: "application/json" }), handleStripeWebhook);
+  // A whole gateway's data, loaded by the owner, can be far bigger than any other request.
+  app.use("/api/owner/gateways/:id/import", express.json({ limit: "30mb" }));
   app.use(express.json({ limit: "2mb" }));
 
   // Gateway access
@@ -280,15 +331,13 @@ export function createApp() {
 
       const community = (await communityRef(gateway.communityId).get()).data() as CommunityRecord;
       const block = getGatewayBlock(community);
-      if (block) throw block;
-      res.json({
-        token: await issueSessionToken({
-          uid: newDeviceId(),
-          communityId: gateway.communityId,
-          roles: [],
-          epoch: community.sessionEpoch
-        })
-      });
+      if (block) {
+        await logEvent(gateway.communityId, { level: "warn", kind: "sign-in", message: `Gateway code refused: ${block.message}`, route: req.path, status: block.status });
+        throw block;
+      }
+      const session: Session = { uid: newDeviceId(), communityId: gateway.communityId, roles: [], epoch: community.sessionEpoch };
+      await noteSignIn(req, session, "Connected with the gateway code");
+      res.json({ token: await issueSessionToken(session) });
     } catch (error) {
       sendError(res, error);
     }
@@ -308,6 +357,7 @@ export function createApp() {
       }
 
       const session = await getLinkSession(req, link.communityId);
+      await noteSignIn(req, session, "Connected with a portal link");
       res.json({ token: await issueSessionToken({ ...session, linkSlug: slug }) });
     } catch (error) {
       sendError(res, error);
@@ -328,10 +378,12 @@ export function createApp() {
       const isMatch = !!stored && isSamePass(String(req.body.pass || ""), stored.pass);
       if (!isMatch) await recordFailedAttempt(attemptKey);
       if (!isMatch || stored.expiresAt <= Date.now()) {
+        if (link) await logEvent(link.communityId, { level: "warn", kind: "sign-in", message: `${PORTAL_NAMES[role] || "A"} QR code refused: ${isMatch ? "it has expired" : "it doesn't match the current code"}`, route: req.path, status: 403 });
         throw new HttpError(403, "This QR code is no longer active. Enter the passcode, or ask your organizer for a new code.");
       }
 
       const session = await getLinkSession(req, link!.communityId);
+      await noteSignIn(req, { ...session, roles: addRole(session.roles, role) }, `Signed in to ${PORTAL_NAMES[role]} with its QR code`);
       res.json({ token: await issueSessionToken({ ...session, roles: addRole(session.roles, role), linkSlug: slug }) });
     } catch (error) {
       sendError(res, error);
@@ -358,7 +410,29 @@ export function createApp() {
       await privateAuthRef(session.communityId).update({ [`readablePasscodes.${role}`]: passcode });
     }
 
+    await logEvent(session.communityId, { level: "info", kind: "sign-in", message: `Signed in to ${PORTAL_NAMES[role]} with its passcode`, route: req.path, ...whoFor(session) });
     return { token: await issueSessionToken({ ...session, roles: addRole(session.roles, role) }) };
+  }));
+
+  // Errors a device hits in the browser, so they can be looked into later.
+  // Each device sends at most a handful per page (see src/utils/clientLog).
+  app.post("/api/log/client", secured([], async (req, session) => {
+    const text = (value: unknown, max: number) => (value === undefined || value === null || value === "" ? undefined : String(value).slice(0, max));
+    await logEvent(session.communityId, {
+      level: req.body.level === "warn" ? "warn" : "error",
+      kind: "client-error",
+      message: text(req.body.message, 500) || "Unknown error",
+      ...whoFor(session),
+      details: {
+        where: text(req.body.where, 200),
+        page: text(req.body.page, 300),
+        stack: text(req.body.stack, 1500),
+        source: text(req.body.source, 300),
+        lastPath: text(req.body.lastPath, 200),
+        browser: text(req.headers["user-agent"], 200)
+      }
+    });
+    return { success: true };
   }));
 
   app.post("/api/gateway/role-logout", secured([], async (req, session) => {
@@ -442,6 +516,7 @@ export function createApp() {
       }
 
       const session = await getLinkSession(req, communityId);
+      await noteSignIn(req, { ...session, roles: addRole(session.roles, "admin") }, "Opened Admin from the organizer or owner page");
       res.json({ token: await issueSessionToken({ ...session, roles: addRole(session.roles, "admin") }) });
     } catch (error) {
       sendError(res, error);

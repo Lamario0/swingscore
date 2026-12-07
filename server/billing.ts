@@ -3,6 +3,7 @@ import Stripe from "stripe";
 import { adminDb } from "./firebaseAdmin";
 import { communityRef, createCommunity, type CommunityRecord } from "./gateway";
 import { blankSettings, HttpError, sendError, withCommunityState } from "./state";
+import { logEvent } from "./activityLog";
 
 // Subscriptions through Stripe. The secret key and webhook secret come from
 // Firebase Secret Manager live (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET), and
@@ -67,12 +68,16 @@ async function activate(communityId: string) {
   if (!community) return;
   if (community.status === "trial") await clearPracticeData(communityId);
   await communityRef(communityId).update({ status: "active", trialEndsAt: FieldValue.delete(), graceEndsAt: FieldValue.delete() });
+  if (community.status !== "active") {
+    await logEvent(communityId, { level: "info", kind: "billing", message: `Subscription active (was ${community.status})${community.status === "trial" ? "; practice data cleared" : ""}` });
+  }
 }
 
 async function startGrace(communityId: string) {
   const community = (await communityRef(communityId).get()).data() as CommunityRecord | undefined;
   if (!community || community.status === "grace" || community.status === "locked") return;
   await setStatus(communityId, { status: "grace", graceEndsAt: Date.now() + GRACE_LENGTH_MS });
+  await logEvent(communityId, { level: "warn", kind: "billing", message: `Payment problem: grace period started (ends ${new Date(Date.now() + GRACE_LENGTH_MS).toISOString()})` });
 }
 
 async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
@@ -100,6 +105,7 @@ async function handleSubscriptionChange(subscription: Stripe.Subscription) {
   const organizer = await findOrganizerByCustomer(customerId);
   const communityId = organizer?.data().communityId;
   if (!communityId) return;
+  await logEvent(communityId, { level: "info", kind: "billing", message: `Stripe: subscription is ${subscription.status}` });
   if (subscription.status === "active" || subscription.status === "trialing") await activate(communityId);
   else await startGrace(communityId);
 }
@@ -147,6 +153,9 @@ export async function handleStripeWebhook(req: Request, res: Response) {
 export async function lockLapsedGateways(now = Date.now()) {
   const lapsed = await adminDb.collection("communities").where("status", "==", "grace").get();
   const expired = lapsed.docs.filter((doc) => ((doc.data() as CommunityRecord).graceEndsAt || 0) <= now);
-  await Promise.all(expired.map((doc) => doc.ref.update({ status: "locked" })));
+  await Promise.all(expired.map(async (doc) => {
+    await doc.ref.update({ status: "locked" });
+    await logEvent(doc.id, { level: "warn", kind: "billing", message: "Grace period over: gateway locked" });
+  }));
   return expired.length;
 }

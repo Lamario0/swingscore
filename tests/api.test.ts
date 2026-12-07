@@ -513,7 +513,8 @@ test("signing up makes one 48-hour practice gateway per email", async () => {
 
   const { gateway } = await organizer.ok("/api/organizer/communities", { name: "Practice Westies" });
   assert.equal(gateway.status, "trial");
-  assert.ok(Math.abs(gateway.trialEndsAt - (Date.now() + 48 * 3600 * 1000)) < 60000);
+  // The 48 hours wait for the first sign-in.
+  assert.equal(gateway.trialEndsAt, undefined);
   assert.match(gateway.gatewayCode, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
   assert.equal((await organizer.call("/api/organizer/communities", { name: "Second Try" })).status, 409);
   assert.equal((await organizer.ok("/api/organizer/me", {}, "GET")).gateway.gatewayCode, gateway.gatewayCode);
@@ -588,6 +589,35 @@ test("Open my gateway signs a browser in as its Admin", async () => {
   const { claims } = await browser.auth.currentUser!.getIdTokenResult();
   assert.equal(claims.communityId, gateway.communityId);
   assert.deepEqual(claims.roles, ["admin"]);
+  // Opening it is its first sign-in, so its 48 hours start.
+  const { trialEndsAt } = (await organizer.ok("/api/organizer/me", {}, "GET")).gateway;
+  assert.ok(Math.abs(trialEndsAt - (Date.now() + 48 * 3600 * 1000)) < 60000);
+});
+
+test("a practice gateway's 48 hours start at its first sign-in, once", async () => {
+  const organizer = await organizerDevice("signup.clock@example.com");
+  const { gateway } = await organizer.ok("/api/organizer/communities", { name: "Clock Practice" });
+  const owner = await ownerDevice();
+  assert.equal((await owner.call(`/api/owner/gateways/${gateway.communityId}/extend-trial`)).status, 400);
+
+  await new Device().connect(gateway.gatewayCode);
+  const started = (await adminDb.doc(`communities/${gateway.communityId}`).get()).data()!;
+  assert.ok(Math.abs(started.trialEndsAt - (Date.now() + 48 * 3600 * 1000)) < 60000);
+  assert.ok(started.trialStartedAt <= Date.now());
+
+  // Later sign-ins leave the clock alone.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await new Device().connect(gateway.gatewayCode);
+  assert.equal((await adminDb.doc(`communities/${gateway.communityId}`).get()).data()!.trialEndsAt, started.trialEndsAt);
+
+  const { entries } = await owner.ok(`/api/owner/gateways/${gateway.communityId}/log`, {}, "GET");
+  assert.equal(entries.filter((e: any) => e.kind === "trial").length, 1);
+  assert.equal(entries.filter((e: any) => e.kind === "sign-in").length, 2);
+
+  // The owner can add time once it's running.
+  await owner.ok(`/api/owner/gateways/${gateway.communityId}/extend-trial`);
+  const extended = (await adminDb.doc(`communities/${gateway.communityId}`).get()).data()!;
+  assert.ok(extended.trialEndsAt - started.trialEndsAt >= 48 * 3600 * 1000 - 1000);
 });
 
 // Stripe's events, signed the way Stripe signs them.
@@ -1590,4 +1620,148 @@ test("the Excel download holds every published contest, for Scoring and Admin on
   assert.equal(workbook.getWorksheet("Summary")!.getRow(2).getCell(3).value, "Novice Finals");
   assert.equal(workbook.getWorksheet("Summary")!.getRow(1).getCell(8).value, null);
   sheetsBackend.client = null;
+});
+
+test("the activity log keeps what each device did, and no secrets", async () => {
+  const community = await createCommunity("Logged Community");
+  const id = community.communityId;
+  const admin = new Device();
+  await admin.connect(community.gatewayCode);
+  await admin.login("admin", community.passcodes.admin);
+  await admin.ok("/api/register", dancer("41", "Logged"));
+  const judge = new Device();
+  await judge.connect(community.gatewayCode);
+  assert.equal((await judge.call("/api/gateway/role-login", { role: "judge", passcode: "WRONG1" })).status, 403);
+  assert.equal((await judge.call("/api/heats/create", { name: "Not allowed" })).status, 403);
+  await judge.ok("/api/log/client", { message: "Cannot read properties of undefined", where: "window.onerror", page: "/g/x/judge", stack: "at JudgeView", passcode: "leak" });
+
+  const outsider = new Device();
+  await outsider.connect((await createCommunity("Other Logged")).gatewayCode);
+  assert.equal((await outsider.call(`/api/owner/gateways/${id}/log`, {}, "GET")).status, 403);
+
+  const owner = await ownerDevice();
+  const { entries } = await owner.ok(`/api/owner/gateways/${id}/log`, {}, "GET");
+  const messages = entries.map((e: any) => e.message);
+  assert.ok(messages.includes("Connected with the gateway code"));
+  assert.ok(messages.includes("Signed in to Admin with its passcode"));
+  assert.ok(messages.includes("/api/register done"));
+  assert.ok(messages.includes("That passcode isn't correct"));
+  assert.ok(messages.includes("Cannot read properties of undefined"));
+  assert.ok(entries.every((e: any, i: number) => i === 0 || entries[i - 1].at >= e.at), "newest first");
+  assert.ok(entries.every((e: any) => e.expireAt === undefined));
+
+  const registered = entries.find((e: any) => e.message === "/api/register done");
+  assert.deepEqual(registered.roles, ["admin"]);
+  assert.equal(registered.details.bib, "41");
+  const clientError = entries.find((e: any) => e.kind === "client-error");
+  assert.equal(clientError.level, "error");
+  assert.equal(clientError.details.page, "/g/x/judge");
+
+  const text = JSON.stringify(entries);
+  for (const secret of [community.passcodes.admin, "WRONG1", "leak", community.gatewayCode, community.gatewayCode.replace("-", "")]) {
+    assert.ok(!text.includes(secret), `the log holds ${secret}`);
+  }
+
+  const problems = (await owner.ok(`/api/owner/gateways/${id}/log?level=problems`, {}, "GET")).entries;
+  assert.ok(problems.length >= 3);
+  assert.ok(problems.every((e: any) => e.level !== "info"));
+
+  const firstPage = await owner.ok(`/api/owner/gateways/${id}/log?limit=2`, {}, "GET");
+  assert.equal(firstPage.entries.length, 2);
+  assert.equal(firstPage.hasMore, true);
+  const nextPage = await owner.ok(`/api/owner/gateways/${id}/log?limit=2&before=${firstPage.entries[1].at}`, {}, "GET");
+  assert.ok(nextPage.entries.every((e: any) => e.at < firstPage.entries[1].at));
+});
+
+test("the owner moves a community's data to another gateway", async () => {
+  const from = await createCommunity("Moving From");
+  const fromAdmin = new Device();
+  await fromAdmin.connect(from.gatewayCode);
+  await fromAdmin.login("admin", from.passcodes.admin);
+  await fromAdmin.ok("/api/register", dancer("7", "Mover"));
+  await fromAdmin.ok("/api/register", dancer("8", "Shaker", "Follow"));
+  const fromState = await readState(from.communityId);
+
+  const to = await createCommunity("Moving To");
+  const toAdmin = new Device();
+  await toAdmin.connect(to.gatewayCode);
+  await toAdmin.login("admin", to.passcodes.admin);
+  await toAdmin.ok("/api/register", dancer("99", "Leftover"));
+  await adminDb.doc(`communities/${to.communityId}/settings/main`).update({ spreadsheetConnected: true });
+
+  // Only the owner can take a gateway's data out or put it in.
+  assert.equal((await fromAdmin.call(`/api/owner/gateways/${from.communityId}/export`, {}, "GET")).status, 403);
+  assert.equal((await toAdmin.call(`/api/owner/gateways/${to.communityId}/import`, { fromGatewayId: from.communityId, confirmName: "Moving To" })).status, 403);
+
+  const owner = await ownerDevice();
+  const file = await owner.ok(`/api/owner/gateways/${from.communityId}/export`, {}, "GET");
+  assert.equal(file.format, "swingscore-gateway-data");
+  assert.equal(file.gatewayName, "Moving From");
+  assert.deepEqual(file.state.competitors.map((c: any) => [c.bib, c.email]), [["7", "Mover@example.com"], ["8", "Shaker@example.com"]]);
+  const text = JSON.stringify(file);
+  for (const secret of [from.gatewayCode, from.gatewayCode.replace("-", ""), from.passcodes.admin, from.slug]) {
+    assert.ok(!text.includes(secret), `the download holds ${secret}`);
+  }
+
+  // Nothing changes without the name typed back, or with a wrong file.
+  const importTo = (body: object) => owner.call(`/api/owner/gateways/${to.communityId}/import`, body);
+  assert.equal((await importTo({ data: file, confirmName: "moving to" })).status, 400);
+  assert.equal((await importTo({ data: { format: "something-else" }, confirmName: "Moving To" })).status, 400);
+  const damaged = { ...file, state: { ...file.state, competitors: [...file.state.competitors, { bib: "7", name: "Twin" }] } };
+  assert.match((await importTo({ data: damaged, confirmName: "Moving To" })).data.error, /Bib 7/);
+  assert.equal((await importTo({ fromGatewayId: to.communityId, confirmName: "Moving To" })).status, 400);
+  assert.deepEqual((await readState(to.communityId)).competitors.map((c) => c.bib), ["99"]);
+
+  // A file bigger than any other request still goes in.
+  const { counts } = await owner.ok(`/api/owner/gateways/${to.communityId}/import`, { data: { ...file, padding: "x".repeat(3_000_000) }, confirmName: "Moving To" });
+  assert.deepEqual(counts, { dancers: 2, contests: fromState.heats.length, scores: fromState.scores.length, results: 0 });
+  const moved = await readState(to.communityId);
+  assert.deepEqual(moved.competitors, fromState.competitors);
+  assert.deepEqual(moved.heats, fromState.heats);
+  assert.equal(moved.settings.spreadsheetConnected, true);
+
+  // The gateway keeps its own code and passcodes, so its devices stay signed in.
+  await toAdmin.ok("/api/register", dancer("9", "Arrival"));
+  assert.equal((await adminDb.doc(`gatewayCodes/${to.gatewayCode.replace("-", "")}`).get()).data()!.communityId, to.communityId);
+
+  // Or straight from another gateway, which is left as it was.
+  const copy = await createCommunity("Moving Copy");
+  await owner.ok(`/api/owner/gateways/${copy.communityId}/import`, { fromGatewayId: from.communityId, confirmName: "Moving Copy" });
+  assert.deepEqual((await readState(copy.communityId)).competitors, fromState.competitors);
+  assert.deepEqual(await readState(from.communityId), fromState);
+
+  const { entries } = await owner.ok(`/api/owner/gateways/${to.communityId}/log`, {}, "GET");
+  assert.ok(entries.some((e: any) => e.kind === "owner" && /data replaced: loaded from a file of "Moving From"/.test(e.message)));
+});
+
+test("the owner moves a subscription to another gateway", async () => {
+  const organizer = await organizerDevice("mover.plan@example.com");
+  const { gateway: old } = await organizer.ok("/api/organizer/communities", { name: "Old Plan Gateway" });
+  await adminDb.doc(`communities/${old.communityId}`).update({ status: "active", trialEndsAt: FieldValue.delete() });
+  await adminDb.doc("organizers/mover.plan@example.com").set({ stripeCustomerId: "cus_mover" }, { merge: true });
+  const practice = await (await organizerDevice("mover.practice@example.com")).ok("/api/organizer/communities", { name: "Just Practice" });
+  const fresh = await createCommunity("Fresh Plan Gateway");
+  const owner = await ownerDevice();
+  const move = (body: object) => owner.call(`/api/owner/gateways/${fresh.communityId}/move-subscription`, body);
+
+  assert.equal((await move({ fromGatewayId: old.communityId, confirmName: "fresh plan gateway" })).status, 400);
+  assert.equal((await move({ fromGatewayId: practice.gateway.communityId, confirmName: "Fresh Plan Gateway" })).status, 400);
+  assert.equal((await move({ fromGatewayId: fresh.communityId, confirmName: "Fresh Plan Gateway" })).status, 400);
+
+  const { gateway, from } = (await move({ fromGatewayId: old.communityId, confirmName: "Fresh Plan Gateway" })).data;
+  assert.equal(gateway.organizerEmail, "mover.plan@example.com");
+  assert.equal(gateway.status, "active");
+  assert.equal(from.organizerEmail, undefined);
+  assert.equal(from.status, "locked");
+
+  // "Open my gateway" and billing follow the subscription.
+  assert.equal((await organizer.ok("/api/organizer/me", {}, "GET")).gateway.communityId, fresh.communityId);
+  const record = (await adminDb.doc("organizers/mover.plan@example.com").get()).data()!;
+  assert.equal(record.communityId, fresh.communityId);
+  assert.equal(record.stripeCustomerId, "cus_mover");
+
+  // A gateway that belongs to someone else can't take another subscription.
+  const other = await createCommunity("Taken Gateway");
+  await adminDb.doc(`communities/${other.communityId}`).update({ organizerEmail: "someone.else@example.com" });
+  assert.equal((await owner.call(`/api/owner/gateways/${other.communityId}/move-subscription`, { fromGatewayId: fresh.communityId, confirmName: "Taken Gateway" })).status, 409);
 });

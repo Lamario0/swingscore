@@ -281,7 +281,9 @@ export interface OwnerGateway {
   isMine: boolean;
   createdAt?: number;
   organizerEmail?: string;
+  // A practice gateway's 48 hours start at its first sign-in; unset until then.
   trialEndsAt?: number;
+  trialStartedAt?: number;
   gatewayCode: string;
   slug: string;
   passcodes: Partial<Record<StaffRole, string>>;
@@ -293,4 +295,19 @@ export interface GatewaySession {
   roles: StaffRole[];
   judgeName?: string;
   linkSlug?: string;
+}
+
+// One line of a community's activity log, as the owner console reads it.
+export interface ActivityLogEntry {
+  id: string;
+  at: number;
+  level: "info" | "warn" | "error";
+  kind: string;
+  message: string;
+  roles?: string[];
+  judgeName?: string;
+  device?: string;
+  route?: string;
+  status?: number;
+  details?: Record<string, unknown>;
 }

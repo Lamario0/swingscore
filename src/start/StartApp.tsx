@@ -211,7 +211,7 @@ export default function StartApp() {
               <Sparkles className="w-9 h-9 mx-auto text-violet-400" />
               <h2 className="mt-3 text-2xl font-extrabold tracking-tight">Try SwingScore free for 48 hours</h2>
               <p className="mt-2 text-sm text-slate-400 leading-relaxed">
-                Get a practice gateway with sample dancers and judges, and run a whole contest from check-in to published results. Like what you tried? Subscribe for only $15 a month or $40 a year.
+                Get a practice gateway with sample dancers and judges, and run a whole contest from check-in to published results. The 48 hours start the first time you sign in to it. Like what you tried? Subscribe for only $15 a month or $40 a year.
               </p>
             </div>
             <div className={`${cardClass} space-y-4`}>
@@ -269,7 +269,7 @@ export default function StartApp() {
                 {gateway.block === "trial_ended" ? "Practice period over: subscribe to keep using it"
                   : gateway.block === "payment_needed" ? "Payment overdue: update billing to keep using it"
                   : gateway.block ? "Locked"
-                  : gateway.status === "trial" ? `Practice gateway · ${hoursLeft(gateway.trialEndsAt)} left`
+                  : gateway.status === "trial" ? (gateway.trialEndsAt ? `Practice gateway · ${hoursLeft(gateway.trialEndsAt)} left` : "Practice gateway · your 48 hours start when you first sign in")
                   : gateway.status === "grace" ? `Payment problem · ${hoursLeft(gateway.graceEndsAt)} to fix it`
                   : "Subscribed"}
               </p>

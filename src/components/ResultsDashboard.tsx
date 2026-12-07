@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Award, Medal, Landmark, Check, AlertCircle, TrendingUp, Users, Lock, ChevronDown } from "lucide-react";
 import { Competitor, Heat, ScoreRecord, AppSettings } from "../types";
-import { CompetitorResult, CUT_GROUP_LABELS, formatPlacement, formatRelativePlacements, getContestOptions, getContestOutcome, getCutGroup, isResultNameHidden } from "../utils/calculations";
+import { CompetitorResult, formatPlacement, formatRelativePlacements, getContestOptions, getContestOutcome, isResultNameHidden } from "../utils/calculations";
 import { getDisplayBib, isCouplesHeat, showsBibs } from "../utils/partners";
 
 interface ResultsDashboardProps {
@@ -118,35 +118,28 @@ export default function ResultsDashboard({
   const { judgingStyle } = outcome;
   const contestOptions = getContestOptions(settings, currentHeat.id);
 
-  // Only Finals are ranked. Every other round lists who advanced in bib order,
-  // then the alternates, with the dancers who were cut at the bottom.
+  // Each side is one list, best first: Finals by placement.
   const isFinals = currentHeat.heatType === "Finals";
   const isCallbackHeat = !isFinals;
   const showBibs = showsBibs(currentHeat.contestType);
   // A raw-scored Finals is ranked by the placements its scores give each dancer.
   const isRawFinals = isFinals && judgingStyle === "raw";
   const hasSideTabs = currentHeat.role === "Mixed" && !isCouplesHeat(currentHeat);
-  const sheetSide = hasSideTabs ? sideTab : currentHeat.role;
   const sideResults = hasSideTabs
     ? outcome.results.filter((r) => r.competitor.role === sideTab)
     : outcome.results;
-  const results: CompetitorResult[] = isFinals
-    ? sideResults
-    : [...sideResults].sort((a, b) =>
-        getCutGroup(a) - getCutGroup(b) || a.competitor.bib.localeCompare(b.competitor.bib, undefined, { numeric: true })
-      );
+  // A prelim follows the callback call (Yes, then each Alt, then No), which
+  // the judges' marks decide; within each, dancers go by score.
+  const callbackOrder = (r: CompetitorResult) =>
+    isFinals ? 0 : r.qualified ? 0 : r.isAlternate ? (r.alternateRank || 1) : r.tieGroup !== undefined ? 50 : 100;
+  const results: CompetitorResult[] = [...sideResults].sort((a, b) =>
+    callbackOrder(a) - callbackOrder(b) ||
+    (isFinals ? 0 : (b.prelimPoints || 0) - (a.prelimPoints || 0)) ||
+    a.rank - b.rank ||
+    a.competitor.bib.localeCompare(b.competitor.bib, undefined, { numeric: true })
+  );
 
-  // The quotas for the sheet being shown
-  const hCallbackCount = sheetSide === "Lead"
-    ? (outcome.callbackCountLeaders ?? outcome.callbackCount)
-    : sheetSide === "Follow"
-      ? (outcome.callbackCountFollowers ?? outcome.callbackCount)
-      : outcome.callbackCount;
-  const hAlternateCount = sheetSide === "Lead"
-    ? (outcome.alternateCountLeaders ?? outcome.alternateCount)
-    : sheetSide === "Follow"
-      ? (outcome.alternateCountFollowers ?? outcome.alternateCount)
-      : outcome.alternateCount;
+
 
   // Only the judges who scored the sheet being shown
   const judges = outcome.judgeIds.filter((jId) => results.some((r) => r.scoresByJudge[jId]));
@@ -257,6 +250,7 @@ export default function ResultsDashboard({
           </div>
         )}
 
+
         <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -284,15 +278,13 @@ export default function ResultsDashboard({
                 {isCallbackHeat && (
                   <>
                     <th className="p-3 text-center">Yes / Alt / No</th>
-                    <th className="p-3 text-right">Qualify Cut</th>
+                    <th className="p-3 text-right">Callback?</th>
                   </>
                 )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
               {results.map((res, index) => {
-                const cutGroup = getCutGroup(res);
-                const showGroupHeading = isCallbackHeat && (index === 0 || getCutGroup(results[index - 1]) !== cutGroup);
                 const isNameHidden = isResultNameHidden(res, contestOptions, isFinals, judgingStyle);
                 const isWinner = res.rank === 1 && !isCallbackHeat;
                 const isSecond = res.rank === 2 && !isCallbackHeat;
@@ -300,18 +292,6 @@ export default function ResultsDashboard({
 
                 return (
                   <React.Fragment key={res.competitor.bib}>
-                  {showGroupHeading && (
-                    <tr>
-                      <td
-                        colSpan={judges.length + 5}
-                        className={`px-3 pt-4 pb-1.5 text-[10px] font-bold uppercase tracking-wider font-mono ${
-                          cutGroup === 0 ? "text-green-500" : cutGroup === 1 ? "text-rose-500" : cutGroup === 2 ? "text-amber-500" : "text-slate-400"
-                        }`}
-                      >
-                        {CUT_GROUP_LABELS[cutGroup]}
-                      </td>
-                    </tr>
-                  )}
                   <tr
                     className={`hover:bg-slate-50/50 dark:hover:bg-slate-800/20 transition-all ${
                       res.qualified && isCallbackHeat ? "bg-green-500/5 dark:bg-green-500/[0.02]" :
@@ -420,7 +400,7 @@ export default function ResultsDashboard({
                             {res.qualified ? (
                               <>
                                 <Check className="w-3 h-3" />
-                                Callback
+                                Yes
                               </>
                             ) : res.tieGroup !== undefined ? (
                               "Tied"
@@ -430,7 +410,7 @@ export default function ResultsDashboard({
                                 Alt {res.alternateRank}
                               </>
                             ) : (
-                              "Cut"
+                              "No"
                             )}
                           </span>
                         </td>
@@ -458,25 +438,6 @@ export default function ResultsDashboard({
           </p>
         )}
 
-        {/* Callback Division Boundary visual indicator */}
-        {isCallbackHeat && results.length > 0 && (
-          <div className="mt-4 p-4 rounded-xl bg-green-500/[0.03] border border-green-500/10 text-slate-400 text-xs flex flex-col gap-1">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-green-500 flex-shrink-0" />
-              <span>
-                The callback threshold is currently set to <strong>{hCallbackCount}</strong>. Dancers listed as <strong>"Callback"</strong> have qualified for the next rounds.
-              </span>
-            </div>
-            {hAlternateCount > 0 && (
-              <div className="flex items-center gap-2 pl-6">
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-                <span>
-                  The alternate threshold is set to <strong>{hAlternateCount}</strong>. Dancers listed as <strong>"Alt 1-{hAlternateCount}"</strong> are designated alternates in order of ranking.
-                </span>
-              </div>
-            )}
-          </div>
-        )}
       </div>
     </div>
   );

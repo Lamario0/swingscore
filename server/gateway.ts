@@ -30,7 +30,9 @@ export interface CommunityRecord {
   isOwnerCommunity?: boolean;
   // Self-service gateways belong to the email that signed up for them.
   organizerEmail?: string;
+  // Unset on a practice gateway until its first sign-in starts the 48 hours.
   trialEndsAt?: number;
+  trialStartedAt?: number;
   graceEndsAt?: number;
 }
 
@@ -40,7 +42,7 @@ export const TRIAL_LENGTH_MS = 48 * 60 * 60 * 1000;
 // its 48 hours, or a lapsed subscription past its grace period, counts as locked.
 export function getGatewayBlock(community: CommunityRecord, now = Date.now()): HttpError | null {
   if (community.status === "locked") return new HttpError(403, "This gateway's subscription has lapsed", "gateway_locked");
-  if (community.status === "trial" && (community.trialEndsAt || 0) <= now) {
+  if (isExpiredTrial(community, now)) {
     return new HttpError(403, "This practice gateway's 48 hours are over. Subscribe to keep using it.", "trial_ended");
   }
   if (community.status === "grace" && (community.graceEndsAt || 0) <= now) {
@@ -50,7 +52,20 @@ export function getGatewayBlock(community: CommunityRecord, now = Date.now()): H
 }
 
 export const isExpiredTrial = (community: CommunityRecord, now = Date.now()) =>
-  community.status === "trial" && (community.trialEndsAt || 0) <= now;
+  community.status === "trial" && !!community.trialEndsAt && community.trialEndsAt <= now;
+
+// A practice gateway's 48 hours start the first time anyone signs in to it, not
+// when it's made. Returns the new end time when this sign-in started the clock.
+export async function startTrialClock(communityId: string): Promise<number | null> {
+  return adminDb.runTransaction(async (tx) => {
+    const ref = communityRef(communityId);
+    const community = (await tx.get(ref)).data() as CommunityRecord | undefined;
+    if (!community || community.status !== "trial" || community.trialEndsAt) return null;
+    const trialEndsAt = Date.now() + TRIAL_LENGTH_MS;
+    tx.update(ref, { trialEndsAt, trialStartedAt: Date.now() });
+    return trialEndsAt;
+  });
+}
 
 // Read aloud and typed on phones, so no characters that look alike (0/O, 1/I/L).
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -145,8 +160,7 @@ export async function createCommunity(name: string, options: { organizerEmail?: 
     status: isPractice ? "trial" : "active",
     sessionEpoch: 1,
     createdAt: Date.now(),
-    ...(options.organizerEmail ? { organizerEmail: options.organizerEmail } : {}),
-    ...(isPractice ? { trialEndsAt: Date.now() + TRIAL_LENGTH_MS } : {})
+    ...(options.organizerEmail ? { organizerEmail: options.organizerEmail } : {})
   };
   batch.set(communityRef(communityId), community);
   batch.set(privateAuthRef(communityId), { gatewayCode, slug, passcodes: hashes, readablePasscodes: passcodes });

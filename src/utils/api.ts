@@ -1,4 +1,5 @@
 import { auth } from "../firebase";
+import { noteConnectionBack, noteConnectionLost } from "./clientLog";
 
 export const SESSION_EXPIRED_EVENT = "swingscore:session-expired";
 
@@ -32,8 +33,10 @@ export async function apiRequest<T = any>(path: string, body?: object, method: "
       ...(method === "POST" ? { body: JSON.stringify(body || {}) } : {})
     });
   } catch {
+    noteConnectionLost(path);
     throw new Error("No connection. Check the Wi-Fi and try again.");
   }
+  noteConnectionBack();
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

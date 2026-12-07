@@ -216,7 +216,7 @@ export default function App() {
   };
   const myClaimedJudge = session?.judgeName || "";
   const isPracticeGateway = community?.status === "trial";
-  const gatewayBlock = community?.status === "trial" && (community.trialEndsAt || 0) <= now
+  const gatewayBlock = community?.status === "trial" && !!community.trialEndsAt && community.trialEndsAt <= now
     ? "trial_ended"
     : community?.status === "grace" && (community.graceEndsAt || 0) <= now ? "payment_needed" : null;
   const hoursUntil = (time?: number) => {
@@ -529,7 +529,7 @@ export default function App() {
           <div id="gateway-plan-banner" className={`text-white text-xs py-2 px-4 flex items-center justify-center gap-3 flex-wrap text-center ${community.status === "trial" ? "bg-violet-700" : "bg-amber-600"}`}>
             <span>
               {community.status === "trial"
-                ? `Practice gateway · ${hoursUntil(community.trialEndsAt)} left`
+                ? (community.trialEndsAt ? `Practice gateway · ${hoursUntil(community.trialEndsAt)} left` : "Practice gateway · 48 hours")
                 : `There's a problem with your payment · ${hoursUntil(community.graceEndsAt)} to fix it before the gateway locks`}
             </span>
             <a href="/start/" className="px-3 py-1 rounded-lg bg-white/15 hover:bg-white/25 font-bold">

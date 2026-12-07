@@ -305,3 +305,15 @@ export async function saveCommunityState(communityId: string, state: AppState) {
   });
   await writer.close();
 }
+
+// Everything a community's data is stored in. The gateway's code, passcodes,
+// links and activity log live elsewhere and are never part of it.
+const DATA_COLLECTIONS = ["settings", "competitors", "competitorPrivate", "heats", "results", "sheetJobs"];
+
+// Swaps a community's data for another: the owner moving a community to a new
+// gateway. The old data goes first, so nothing from it is left mixed in.
+export async function replaceCommunityState(communityId: string, state: AppState) {
+  const root = communityRef(communityId);
+  for (const name of DATA_COLLECTIONS) await adminDb.recursiveDelete(root.collection(name));
+  await saveCommunityState(communityId, state);
+}
