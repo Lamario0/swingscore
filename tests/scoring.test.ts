@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AppSettings, Competitor, Heat, ScoreRecord } from "../src/types";
-import { formatRelativePlacements, getContestOutcome } from "../src/utils/calculations";
+import { formatRelativePlacements, getContestOutcome, getQueuedPromotion } from "../src/utils/calculations";
 
 const competitors: Competitor[] = ["1", "2", "3"].map((bib) => ({
   bib, name: `Dancer ${bib}`, division: "Novice", role: "Lead", checkedIn: true, heatStatus: { h: { checkedIn: true } }
@@ -164,4 +164,18 @@ test("the Chief Judge's scores count when nobody else judges that side", () => {
 test("relative placements list each judge's placement, best first", () => {
   assert.equal(formatRelativePlacements([2, 1, 1]), "1-1-2");
   assert.equal(formatRelativePlacements([]), "—");
+});
+
+test("a Next Contest still waiting for its check-in sheet moves up with its line-up", () => {
+  const lineup = { name: "Novice Jack & Jill - Finals", sourceHeatId: "prelim" } as AppSettings["pendingLineup"];
+  const waiting = getQueuedPromotion({ queuedHeatId: null, nextPendingLineup: lineup, nextHeatType: "Finals" } as AppSettings);
+  assert.equal(waiting.currentHeatId, null);
+  assert.deepEqual(waiting.pendingLineup, lineup);
+  assert.equal(waiting.nextPendingLineup, null);
+  assert.equal(waiting.heatType, "Finals");
+
+  // A queued sheet already exists: nothing is left waiting in the Live slot.
+  const queued = getQueuedPromotion({ queuedHeatId: "finals" } as AppSettings);
+  assert.equal(queued.currentHeatId, "finals");
+  assert.equal(queued.pendingLineup, null);
 });

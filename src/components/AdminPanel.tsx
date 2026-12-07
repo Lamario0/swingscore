@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { Shield, Sparkles, RefreshCw, Trash2, PlusCircle, CheckSquare, Settings, AlertTriangle, Play, Eye, EyeOff, Lock, Unlock, Trophy, Calendar, ArrowUp, ArrowDown, Plus, ChevronDown, ChevronUp, SortAsc, Scissors, Edit, X, FileText, Award, ExternalLink } from "lucide-react";
-import { Competitor, Heat, JudgingStyle, AppSettings, ScoreRecord, CallbackValue, CompletedContestResult, ContestEntryFields } from "../types";
+import { Competitor, Heat, JudgingStyle, AppSettings, ScoreRecord, CallbackValue, CompletedContestResult, ContestEntryFields, PendingLineup } from "../types";
 import { calculateHeatResults, checkSheetQuota, formatRelativePlacements, getContestOptions, getJudgeHeatCompetitors, getQueuedPromotion, getSheetQuotas } from "../utils/calculations";
-import { getAlternatePromotions, getOriginalLineup } from "../utils/alternates";
+import { getOriginalLineup } from "../utils/alternates";
 import { buildRegisteredCouples, findRegisteredPartner, getDisplayBib, getDivisionLockKey, getEntrantSides, getHeatStatus, isActiveInHeat, isCouplesHeat, isPartneredContest, isRegisteredFor, projectCompetitorsForHeat, roleUpdateForEntry, showsBibs, validateContestEntries } from "../utils/partners";
 import ContestEntryInputs, { emptyContestEntries, contestEntriesFrom } from "./ContestEntryInputs";
 
@@ -227,6 +227,8 @@ export default function AdminPanel({
   const activeHeat = activeHeatControlTab === "live"
     ? heats.find((h) => h.id === settings.currentHeatId)
     : heats.find((h) => h.id === settings.queuedHeatId);
+  // This slot's round set up from the last round's results, before its sheet exists.
+  const activePendingLineup = activeHeatControlTab === "live" ? settings.pendingLineup : settings.nextPendingLineup;
 
   // The roster as the active heat sees it: each entrant carries the division
   // and role of their entry for this contest+division (a dancer's second
@@ -930,25 +932,12 @@ export default function AdminPanel({
   const renderCheckInSheetSummary = (heat: Heat) => {
     const lineup = getOriginalLineup(heat);
     const dancerBibs = [...new Set(lineup.competitorBibs.flatMap((id) => id.split("_")).filter(Boolean))];
-    const alternates = heat.alternateBibs || [];
-    const promotions = getAlternatePromotions(heat, competitors);
     const byBib = new Map(competitors.map((c) => [c.bib, c]));
-    const nameOf = (bib: string) => byBib.get(bib)?.name || `#${bib}`;
     const statusOf = (bib: string) => {
       const dancer = byBib.get(bib);
       return dancer ? getHeatStatus(dancer, heat.id) : { checkedIn: false, scratched: false };
     };
     const presentCount = dancerBibs.filter((bib) => statusOf(bib).checkedIn && !statusOf(bib).scratched).length;
-    const sides = getEntrantSides(competitors, heat.contestType || "Jack & Jill", heat.division);
-    const altNumber = new Map<string, number>();
-    const seen = { Lead: 0, Follow: 0 };
-    alternates.forEach((bib) => {
-      const side = sides.get(bib) || byBib.get(bib)?.role || "Lead";
-      seen[side] += 1;
-      altNumber.set(bib, seen[side]);
-    });
-    const sideLabel = (bib: string) => (sides.get(bib) || byBib.get(bib)?.role) === "Follow" ? "Follower" : "Leader";
-
     return (
       <div id="checkin-sheet-summary" className="space-y-4">
         <div className={`p-3 rounded-xl border text-xs font-medium ${
@@ -960,7 +949,7 @@ export default function AdminPanel({
             ? "Check-in is finalized. The judges' sheets hold the checked-in dancers."
             : "This contest's check-in sheet is with the Floor Coordinator. Waiting for them to check dancers in and finalize check-in."}
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
           <div className={`p-2.5 rounded-xl border ${isDarkMode ? "border-slate-800 bg-slate-950/40" : "border-slate-200 bg-slate-50"}`}>
             <span className="block text-[9px] font-mono uppercase tracking-wider text-slate-400">Check-in sheet</span>
             <span className="font-bold">{heat.name}</span>
@@ -969,44 +958,109 @@ export default function AdminPanel({
             <span className="block text-[9px] font-mono uppercase tracking-wider text-slate-400">{heat.finalistBibs ? "Finalists checked in" : "Dancers checked in"}</span>
             <span className="font-bold font-mono">{presentCount} / {dancerBibs.length}</span>
           </div>
-          <div className={`p-2.5 rounded-xl border ${isDarkMode ? "border-slate-800 bg-slate-950/40" : "border-slate-200 bg-slate-50"}`}>
-            <span className="block text-[9px] font-mono uppercase tracking-wider text-slate-400">Alternates</span>
-            <span className="font-bold font-mono">{alternates.length}</span>
-          </div>
         </div>
-        {alternates.length > 0 && (
-          <div>
-            <h4 className="text-[10px] font-bold font-mono uppercase tracking-wider text-amber-500 mb-2">Alternates on the check-in sheet</h4>
-            <ul className="space-y-1.5">
-              {alternates.map((bib) => {
-                const status = statusOf(bib);
-                const promotion = promotions.find((p) => p.alternateBib === bib);
-                return (
-                  <li key={bib} id={`summary-alternate-${bib}`} className="flex items-center justify-between gap-2 text-xs">
-                    <span className="min-w-0 truncate">
-                      <span className="font-mono text-amber-500 font-bold mr-1.5">{sideLabel(bib)} Alt {altNumber.get(bib)}</span>
-                      <span className="font-mono text-violet-500 mr-1">#{bib}</span>
-                      {nameOf(bib)}
-                    </span>
-                    <span className={`text-[10px] font-mono font-bold whitespace-nowrap ${
-                      promotion ? "text-green-500" : status.scratched ? "text-slate-400" : status.checkedIn ? "text-amber-500" : "text-slate-400"
-                    }`}>
-                      {promotion
-                        ? `In for ${promotion.replacesBib ? `#${promotion.replacesBib}` : "an open place"}`
-                        : status.scratched ? "Scratched" : status.checkedIn ? "Checked in, standing by" : "Not checked in"}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-            <p className="mt-2 text-[10px] text-slate-400 leading-relaxed">
-              When check-in is finalized, each finalist who is scratched or not checked in gives their place to the next checked-in alternate on their side.
-            </p>
-          </div>
-        )}
         <p className="text-[10px] text-slate-400 leading-relaxed">
           A contest has one check-in sheet. To change who's on it, use the Active Contest Editor, or delete the contest and create it again.
         </p>
+      </div>
+    );
+  };
+
+  // A round set up from the last round's results: its finalists and alternates
+  // wait here until the Admin creates the check-in sheet for the Floor Coordinator.
+  const [pendingSheetBusy, setPendingSheetBusy] = useState(false);
+  const [pendingSheetError, setPendingSheetError] = useState("");
+  const renderPendingLineup = (lineup: PendingLineup) => {
+    const byBib = new Map(competitors.map((c) => [c.bib, c]));
+    const nameOf = (bib: string) => byBib.get(bib)?.name || `#${bib}`;
+    const sides = getEntrantSides(competitors, lineup.contestType, lineup.division);
+    const sideOf = (bib: string) => sides.get(bib) || byBib.get(bib)?.role || "Lead";
+    const seen = { Lead: 0, Follow: 0 };
+    const alternates = lineup.alternateBibs.map((bib) => {
+      const side = sideOf(bib);
+      seen[side] += 1;
+      return { bib, label: `${side === "Follow" ? "Follower" : "Leader"} Alt ${seen[side]}` };
+    });
+    const isPartnered = isPartneredContest(lineup.contestType);
+    const tab = activeHeatControlTab;
+
+    const createSheet = async () => {
+      setPendingSheetError("");
+      if (tab === "next" && nextCheckInBlocker) {
+        setPendingSheetError(nextCheckInBlocker);
+        return;
+      }
+      setPendingSheetBusy(true);
+      try {
+        await onCreateHeat({
+          name: lineup.name,
+          division: lineup.division,
+          role: lineup.role,
+          competitorBibs: lineup.competitorBibs,
+          couples: lineup.couples.length > 0 ? lineup.couples : undefined,
+          finalistBibs: lineup.finalistBibs,
+          alternateBibs: lineup.alternateBibs,
+          sourceHeatId: lineup.sourceHeatId,
+          heatType: lineup.heatType,
+          contestType: lineup.contestType
+        }, tab);
+        const alreadyLocked = settings.lockedDivisions || [];
+        const lockKey = getDivisionLockKey(lineup.contestType, lineup.division);
+        await onUpdateSettings({
+          ...(tab === "next" ? { nextPendingLineup: null } : { pendingLineup: null }),
+          ...(alreadyLocked.includes(lockKey) ? {} : { lockedDivisions: [...alreadyLocked, lockKey] })
+        } as any);
+      } catch (err: any) {
+        setPendingSheetError(err?.message || "Couldn't create the check-in sheet.");
+      } finally {
+        setPendingSheetBusy(false);
+      }
+    };
+
+    return (
+      <div id="pending-lineup" className="space-y-4">
+        {pendingSheetError && (
+          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-500 text-xs font-medium">{pendingSheetError}</div>
+        )}
+        <div className={`p-3 rounded-xl border text-xs font-medium ${isDarkMode ? "border-violet-500/30 bg-violet-500/10 text-violet-300" : "border-violet-200 bg-violet-50 text-violet-700"}`}>
+          {lineup.name} is set up from the last round's results. Check the line-up, then create its check-in sheet for the Floor Coordinator.
+        </div>
+        <div>
+          <h4 className="text-[10px] font-bold font-mono uppercase tracking-wider text-violet-500 mb-2">
+            Line-up ({lineup.couples.length > 0 ? `${lineup.couples.length} couple${lineup.couples.length === 1 ? "" : "s"}` : `${lineup.competitorBibs.length} dancer${lineup.competitorBibs.length === 1 ? "" : "s"}`}{alternates.length > 0 ? `, ${alternates.length} alternate${alternates.length === 1 ? "" : "s"}` : ""})
+          </h4>
+          <ul className="space-y-1.5">
+            {lineup.couples.length > 0
+              ? lineup.couples.map((couple) => (
+                  <li key={couple.id} id={`pending-finalist-${couple.id}`} className="text-xs">
+                    <span className="font-mono text-violet-500 mr-1">#{couple.leadBib}</span>{nameOf(couple.leadBib)}
+                    <span className="text-slate-400 mx-1.5">&amp;</span>
+                    <span className="font-mono text-violet-500 mr-1">#{couple.followBib}</span>{nameOf(couple.followBib)}
+                  </li>
+                ))
+              : lineup.competitorBibs.map((bib) => (
+                  <li key={bib} id={`pending-finalist-${bib}`} className="text-xs">
+                    <span className="font-mono text-violet-500 mr-1">#{bib}</span>{nameOf(bib)}
+                  </li>
+                ))}
+            {!isPartnered && alternates.map(({ bib, label }) => (
+              <li key={bib} id={`pending-alternate-${bib}`} className="text-xs">
+                <span className="font-mono text-violet-500 mr-1">#{bib}</span>{nameOf(bib)}
+                <span className="ml-2 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border text-amber-500 bg-amber-500/10 border-amber-500/15">{label}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <button
+          id="create-pending-sheet"
+          type="button"
+          disabled={pendingSheetBusy}
+          onClick={createSheet}
+          className="w-full py-3 bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-sm font-bold rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <PlusCircle className="w-4 h-4" />
+          {pendingSheetBusy ? "Creating..." : "Create Check-In Sheet"}
+        </button>
       </div>
     );
   };
@@ -1154,7 +1208,9 @@ export default function AdminPanel({
   const showAdvanceCompletedCard = !!lastCompletedResult
     && lastCompletedResult.heatType !== "Finals"
     && !settings.nextContestConfigLocked
-    && !heats.some((h) => h.sourceHeatId === lastCompletedResult.heatId);
+    && !heats.some((h) => h.sourceHeatId === lastCompletedResult.heatId)
+    && settings.pendingLineup?.sourceHeatId !== lastCompletedResult.heatId
+    && settings.nextPendingLineup?.sourceHeatId !== lastCompletedResult.heatId;
   const lastCompletedNextPhaseOptions = lastCompletedResult ? getNextPhaseOptions(lastCompletedResult.heatType) : [];
 
   // One row of the rankings preview -- shared by the still-live heat's rankings
@@ -1484,8 +1540,9 @@ export default function AdminPanel({
     //    round while judges finish the current one" case.
     //  - Both slots are already full -> refuse rather than silently bumping
     //    whichever one would otherwise get clobbered.
-    const hasLive = opts.slotsAfterCompletion ? opts.slotsAfterCompletion.hasLive : !!settings.currentHeatId;
-    const hasQueued = opts.slotsAfterCompletion ? opts.slotsAfterCompletion.hasQueued : !!settings.queuedHeatId;
+    // A line-up still waiting for its check-in sheet holds its slot too.
+    const hasLive = opts.slotsAfterCompletion ? opts.slotsAfterCompletion.hasLive : !!(settings.currentHeatId || settings.pendingLineup);
+    const hasQueued = opts.slotsAfterCompletion ? opts.slotsAfterCompletion.hasQueued : !!(settings.queuedHeatId || settings.nextPendingLineup);
 
     if (hasLive && hasQueued) {
       alert("Both a Live Contest and a Next Contest are already set up. Complete the Live Contest (or promote/clear the Next Contest) before creating another round.");
@@ -1499,19 +1556,21 @@ export default function AdminPanel({
     const createAsLive = !hasLive && !hasQueued;
     const formattedName = `${opts.divisionForNext} ${opts.contestTypeForNext} - ${targetHeatType}`;
 
-    await onCreateHeat({
+    // The line-up waits in the check-in sheet creator, finalists and alternates
+    // together, until the Admin creates the sheet for the Floor Coordinator.
+    const lineup: PendingLineup = {
       name: formattedName,
       division: opts.divisionForNext,
+      heatType: targetHeatType,
+      contestType: opts.contestTypeForNext,
       role: "Mixed",
       competitorBibs: finalBibs,
-      couples: finalCouples.length > 0 ? finalCouples : undefined,
+      couples: finalCouples,
       finalistBibs: [...new Set(finalBibs.flatMap((id) => id.split("_")).filter(Boolean))],
       // Partnered couples can't be split, so only Jack & Jill carries alternates.
       alternateBibs: isPartneredNext ? [] : opts.alternateBibs,
-      sourceHeatId: opts.sourceHeatId,
-      heatType: targetHeatType,
-      contestType: opts.contestTypeForNext
-    }, createAsLive ? "live" : "next");
+      sourceHeatId: opts.sourceHeatId
+    };
 
     // The new round's judges still need confirming (a Finals is judged by the
     // Finals panel), so Scoring Configurations is the next step.
@@ -1524,7 +1583,8 @@ export default function AdminPanel({
         contestConfigLocked: true,
         scoringConfirmed: false,
         checkInFinalized: false,
-        finalizedSheets: []
+        finalizedSheets: [],
+        pendingLineup: lineup
       } as any);
       setActiveHeatControlTab("live");
     } else {
@@ -1534,18 +1594,21 @@ export default function AdminPanel({
         nextHeatType: targetHeatType,
         nextJudgingStyle: targetHeatType === "Finals" ? "placement" : "raw",
         nextContestConfigLocked: true,
-        nextScoringConfirmed: false
+        nextScoringConfirmed: false,
+        nextPendingLineup: lineup
       } as any);
       setActiveHeatControlTab("next");
     }
 
     const totalFinalists = isCouplesTarget ? finalCouples.length * 2 : finalBibs.length;
     const entryNoun = isCouplesTarget ? `${finalBibs.length} couple${finalBibs.length === 1 ? "" : "s"}` : `${finalBibs.length} competitor${finalBibs.length === 1 ? "" : "s"}`;
-    const destinationNoun = createAsLive ? "made the Live Contest" : "queued as the Next Contest";
+    const destinationNoun = createAsLive ? "the Live Contest" : "the Next Contest";
     const promotionNote = (!hasLive && hasQueued) ? " The previously queued contest is now Live." : "";
-    const alternateCount = isPartneredNext ? 0 : opts.alternateBibs.length;
-    const alternateNote = alternateCount > 0 ? ` ${alternateCount} alternate${alternateCount === 1 ? " is" : "s are"} on its check-in sheet.` : "";
-    alert(`${opts.slotsAfterCompletion?.completedNote || ""}${targetHeatType} heat created from ${totalFinalists} finalist${totalFinalists === 1 ? "" : "s"} (${entryNoun}) and ${destinationNoun}. Its check-in sheet is ready for the Floor Coordinator.${alternateNote} Next, confirm its judges in Scoring Configurations.${promotionNote}`);
+    const alternateCount = lineup.alternateBibs.length;
+    const alternateNote = isPartneredNext ? "" : alternateCount > 0
+      ? ` ${alternateCount} alternate${alternateCount === 1 ? " is" : "s are"} listed with them.`
+      : " There are no alternates: the round they come from had 0 alternates set in Scoring Configurations.";
+    alert(`${opts.slotsAfterCompletion?.completedNote || ""}${targetHeatType} set up as ${destinationNoun} with ${totalFinalists} finalist${totalFinalists === 1 ? "" : "s"} (${entryNoun}).${alternateNote} Next, confirm its judges in Scoring Configurations, then create its check-in sheet.${promotionNote}`);
     return true;
   };
 
@@ -1627,11 +1690,11 @@ export default function AdminPanel({
     }
 
     // 2. Advance / Reset logic
-    if (settings.queuedHeatId) {
+    if (settings.queuedHeatId || settings.nextPendingLineup) {
       const nextHeat = heats.find(h => h.id === settings.queuedHeatId);
       await onUpdateSettings({ completedResults: updatedCompletedResults, ...getQueuedPromotion(settings) } as any);
       setActiveHeatControlTab("live");
-      return { promotedName: nextHeat ? nextHeat.name : "Queued heat" };
+      return { promotedName: nextHeat ? nextHeat.name : settings.nextPendingLineup?.name || "Queued heat" };
     } else {
       // No Next Heat exists, reset admin panel!
       await onUpdateSettings({
@@ -1644,7 +1707,8 @@ export default function AdminPanel({
         heatType: "Prelim",
         queuedHeatId: null,
         contestConfigLocked: false,
-        nextContestConfigLocked: false
+        nextContestConfigLocked: false,
+        pendingLineup: null
       });
       setContestType("Jack & Jill");
       setDivision("Novice");
@@ -1749,7 +1813,8 @@ export default function AdminPanel({
           division: "Novice",
           heatType: "Prelim",
           judgingStyle: "raw",
-          contestConfigLocked: false
+          contestConfigLocked: false,
+          pendingLineup: null
         });
       }
       setActiveHeatControlTab("live");
@@ -1783,7 +1848,8 @@ export default function AdminPanel({
           nextDivision: null,
           nextHeatType: null,
           nextJudgingStyle: null,
-          nextContestConfigLocked: false
+          nextContestConfigLocked: false,
+          nextPendingLineup: null
         } as any);
       }
       if (isNextTab) {
@@ -2823,7 +2889,9 @@ export default function AdminPanel({
 
           {!collapsedCards.createHeat && activeHeat && renderCheckInSheetSummary(activeHeat)}
 
-          {!collapsedCards.createHeat && !activeHeat && (
+          {!collapsedCards.createHeat && !activeHeat && activePendingLineup && renderPendingLineup(activePendingLineup)}
+
+          {!collapsedCards.createHeat && !activeHeat && !activePendingLineup && (
             <form onSubmit={handleCreateHeatSubmit} className="space-y-5">
               {formError && (
                 <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-500 text-xs font-medium">

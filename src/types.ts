@@ -88,6 +88,21 @@ export interface Heat {
   splits?: number[];
 }
 
+// The next round's line-up, worked out from a completed round's results and
+// waiting in the check-in sheet creator for the Admin to create the sheet.
+export interface PendingLineup {
+  name: string;
+  division: string;
+  heatType: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals";
+  contestType: "Jack & Jill" | "Strictly Swing" | "Routine";
+  role: "Lead" | "Follow" | "Mixed";
+  competitorBibs: string[];
+  couples: { id: string; leadBib: string; followBib: string }[];
+  finalistBibs: string[];
+  alternateBibs: string[];
+  sourceHeatId: string;
+}
+
 export interface ScoreRecord {
   id: string;
   judgeId: string;
@@ -153,6 +168,10 @@ export interface AppSettings {
   scoringConfirmed?: boolean;
   nextScoringConfirmed?: boolean;
   nextContestConfigLocked?: boolean;
+  // A round created from the last round's results, waiting for the Admin to
+  // create its check-in sheet: for the Live and the Next Contest.
+  pendingLineup?: PendingLineup | null;
+  nextPendingLineup?: PendingLineup | null;
   publishedHeatIds?: string[];
   contestOptions?: Record<string, ContestOptions>;
   judgeNames?: string[];

@@ -223,6 +223,23 @@ function promoteAlternates(state: AppState, heat: Heat) {
   heat.couples = lineup.couples;
 }
 
+// A Finals moving into the Live Contest is judged by the Finals panel: every
+// judge with a scoring role (the Chief Judge too) switches to "Finals". Judges
+// with no role stay off it.
+function moveLiveJudgesToFinals(settings: AppSettings, previous: { heatType?: string; currentHeatId?: string | null }, heats: Heat[]) {
+  const liveHeat = heats.find((h) => h.id === settings.currentHeatId);
+  const isLiveFinals = liveHeat ? liveHeat.heatType === "Finals" : settings.heatType === "Finals";
+  // Already the Live Finals: either the same contest, or its check-in sheet
+  // being created for it now. The Admin's choices since then stand.
+  const wasLiveFinals = previous.heatType === "Finals" &&
+    (!previous.currentHeatId || previous.currentHeatId === settings.currentHeatId);
+  if (!isLiveFinals || wasLiveFinals) return;
+  if (settings.judgeRoles) {
+    settings.judgeRoles = settings.judgeRoles.map((role) => (role && role !== "None" ? "Finals" : role));
+  }
+  if ((settings.chiefJudgeRole || "Both") !== "None") settings.chiefJudgeRole = "Finals";
+}
+
 const addSampleDancers = (state: AppState, division: string) =>
   makeSampleDancers(state, division).forEach((dancer) => addCompetitor(state, dancer));
 
@@ -831,15 +848,18 @@ export function createApp() {
 
       // The Next Contest moves up, as it does when a contest is completed.
       if (settings.currentHeatId === heatId) {
-        Object.assign(settings, settings.queuedHeatId ? getQueuedPromotion(settings) : {
+        const previousLive = { heatType: settings.heatType, currentHeatId: settings.currentHeatId };
+        Object.assign(settings, settings.queuedHeatId || settings.nextPendingLineup ? getQueuedPromotion(settings) : {
           currentHeatId: null,
           checkInFinalized: false,
           contestType: "Jack & Jill",
           division: "Novice",
           heatType: "Prelim",
           judgingStyle: "raw",
-          contestConfigLocked: false
+          contestConfigLocked: false,
+          pendingLineup: null
         });
+        moveLiveJudgesToFinals(settings, previousLive, state.heats);
       }
     }, { scores: [heatId] });
     return { success: true };
@@ -861,11 +881,13 @@ export function createApp() {
       // its own check-in already finalized: its sheet must stay as it is)
       const finalized = !isNewHeatActivated && req.body.checkInFinalized === true && state.settings.checkInFinalized !== true;
       const queuedFinalized = req.body.queuedCheckInFinalized === true && state.settings.queuedCheckInFinalized !== true;
+      const previousLive = { heatType: state.settings.heatType, currentHeatId: state.settings.currentHeatId };
 
       state.settings = {
         ...state.settings,
         ...req.body
       };
+      moveLiveJudgesToFinals(state.settings, previousLive, state.heats);
 
       if (isNewHeatActivated) {
         // Check-in status is kept per contest, so the new contest starts from its

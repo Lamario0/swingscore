@@ -14,7 +14,7 @@ import Stripe from "stripe";
 import { lockLapsedGateways } from "../server/billing";
 import { buildContestSheet } from "../server/results/buildContestSheet";
 import { sheetsBackend, SheetsError, SheetsClient } from "../server/results/googleSheets";
-import { withCommunityState } from "../server/state";
+import { readCommunityState, withCommunityState } from "../server/state";
 import type { AppState } from "../src/types";
 
 let server: Server;
@@ -1039,6 +1039,45 @@ test("a round made from finalists keeps its alternates and where it came from", 
     name: "Novice Prelim", division: "Novice", role: "Lead", competitorBibs: ["1"], alternateBibs: ["3"]
   });
   assert.equal(plain.alternateBibs, undefined);
+});
+
+test("a Finals moving into the Live Contest puts every judge with a role on Finals", async () => {
+  const community = await createCommunity("Finals Roles Test");
+  const admin = new Device();
+  await admin.connect(community.gatewayCode);
+  await admin.login("admin", community.passcodes.admin);
+  const prelimRoles = { judgeRoles: ["Leaders", "Followers", "None", "Leaders", "None"], chiefJudgeRole: "Both" };
+  const finalsRoles = { judgeRoles: ["Finals", "Finals", "None", "Finals", "None"], chiefJudgeRole: "Finals" };
+  const pick = (s: any) => ({ judgeRoles: s.judgeRoles, chiefJudgeRole: s.chiefJudgeRole });
+
+  // Set up from the prelim's results: the Live slot becomes a Finals waiting for its sheet.
+  await admin.ok("/api/settings", { ...prelimRoles, heatType: "Prelim" });
+  let { settings } = await admin.ok("/api/settings", { heatType: "Finals", pendingLineup: { name: "Novice Finals" } });
+  assert.deepEqual(pick(settings), finalsRoles);
+
+  // The Admin's own choices for that Finals stand, sheet and all.
+  ({ settings } = await admin.ok("/api/settings", { judgeRoles: ["Finals", "None", "None", "Finals", "None"], chiefJudgeRole: "Both" }));
+  const { heat } = await admin.ok("/api/heats/create", {
+    name: "Novice Finals", division: "Novice", role: "Mixed", heatType: "Finals", target: "live",
+    competitorBibs: ["1_11"], couples: [{ id: "1_11", leadBib: "1", followBib: "11" }], finalistBibs: ["1", "11"]
+  });
+  ({ settings } = await admin.ok("/api/settings", { currentHeatId: heat.id, pendingLineup: null }));
+  assert.deepEqual(pick(settings), { judgeRoles: ["Finals", "None", "None", "Finals", "None"], chiefJudgeRole: "Both" });
+
+  // A queued Finals promoted to Live after a prelim.
+  const { heat: prelim } = await admin.ok("/api/heats/create", {
+    name: "Intermediate Prelim", division: "Intermediate", role: "Mixed", heatType: "Prelim", target: "live", competitorBibs: ["5"]
+  });
+  await admin.ok("/api/settings", { currentHeatId: prelim.id, heatType: "Prelim", ...prelimRoles });
+  const { heat: queued } = await admin.ok("/api/heats/create", {
+    name: "Intermediate Finals", division: "Intermediate", role: "Mixed", heatType: "Finals", target: "next",
+    competitorBibs: ["5_15"], couples: [{ id: "5_15", leadBib: "5", followBib: "15" }], finalistBibs: ["5", "15"]
+  });
+  await admin.ok("/api/settings", { queuedHeatId: queued.id, nextHeatType: "Finals", nextJudgeRoles: prelimRoles.judgeRoles });
+  await admin.ok("/api/heats/delete", { heatId: prelim.id });
+  const state = await readCommunityState(community.communityId, []);
+  assert.equal(state.settings.currentHeatId, queued.id);
+  assert.deepEqual(pick(state.settings), finalsRoles);
 });
 
 // Leaders 1, 2 and Alt 3; followers 11, 12 and Alt 13.

@@ -161,6 +161,33 @@ export default function CoordinatorCheckIn({
         return dancer ? [dancer] : [];
       })
     : [];
+  // The sheet lists each side's finalists, then its alternates in order, like
+  // the rank between the finalists and those who were cut on the judges' sheets.
+  const alternateRanks = new Map<string, number>();
+  {
+    const seen = { Lead: 0, Follow: 0 };
+    activeHeatAlternates.forEach((c) => {
+      seen[c.role] += 1;
+      alternateRanks.set(c.bib, seen[c.role]);
+    });
+  }
+  const renderAlternateTag = (bib: string) => {
+    const rank = alternateRanks.get(bib);
+    if (!rank) return null;
+    const promotion = alternatePromotions.find((p) => p.alternateBib === bib);
+    return (
+      <>
+        <span id={`alternate-tag-${bib}`} className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border text-amber-500 bg-amber-500/10 border-amber-500/15 no-underline">
+          Alt {rank}
+        </span>
+        {promotion && (
+          <span id={`alternate-promoted-${bib}`} className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border text-green-500 bg-green-500/10 border-green-500/20">
+            In for {promotion.replacesBib ? `#${promotion.replacesBib}` : "an open place"}
+          </span>
+        )}
+      </>
+    );
+  };
   const activeHeatCompetitors = activeHeat
     ? sheetBibs
         .flatMap((bib) => {
@@ -205,6 +232,11 @@ export default function CoordinatorCheckIn({
         })
         .filter((c): c is Competitor => !!c)
     : [];
+  // Each side's finalists, then its alternates (Alt 1 first).
+  const sheetListCompetitors = [
+    ...activeHeatCompetitors,
+    ...activeHeatAlternates.filter((alt) => !activeHeatCompetitors.some((c) => c.bib === alt.bib))
+  ];
 
   // Partnered sheets list each couple on one line, plus anyone still waiting
   // for a partner to be assigned.
@@ -341,7 +373,7 @@ export default function CoordinatorCheckIn({
 
   // Filter lists
   const getFilteredCompetitors = () => {
-    return activeHeatCompetitors.filter((c) => {
+    return sheetListCompetitors.filter((c) => {
       const matchesSearch = c.name.toLowerCase().includes(search.toLowerCase()) || c.bib.includes(search);
       if (visibleTab === "leaders") return matchesSearch && c.role === "Lead";
       if (visibleTab === "followers") return matchesSearch && c.role === "Follow";
@@ -556,12 +588,12 @@ export default function CoordinatorCheckIn({
 
   const filteredCompetitors = getFilteredCompetitors();
 
-  const filteredLeads = activeHeatCompetitors.filter(c => {
+  const filteredLeads = sheetListCompetitors.filter(c => {
     const matchesSearch = c.name.toLowerCase().includes(search.toLowerCase()) || c.bib.includes(search);
     return matchesSearch && c.role === "Lead";
   });
 
-  const filteredFollows = activeHeatCompetitors.filter(c => {
+  const filteredFollows = sheetListCompetitors.filter(c => {
     const matchesSearch = c.name.toLowerCase().includes(search.toLowerCase()) || c.bib.includes(search);
     return matchesSearch && c.role === "Follow";
   });
@@ -613,6 +645,7 @@ export default function CoordinatorCheckIn({
             <div className="min-w-0 flex-1">
               <div className="text-sm md:text-base font-bold flex items-center gap-2 flex-wrap">
                 <span className={c.scratched ? "line-through decoration-rose-500/40" : ""}>{c.name}</span>
+                {renderAlternateTag(c.bib)}
               </div>
               <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
                 {getDivBadge(c.division)}
@@ -645,75 +678,6 @@ export default function CoordinatorCheckIn({
           </div>
         </div>
       </React.Fragment>
-    );
-  };
-
-  // The previous round's alternates. They're checked in like anyone else; at
-  // Finalize, each finalist who is scratched or not checked in gives their
-  // place to the next checked-in alternate on their side.
-  const renderAlternates = () => {
-    if (activeHeatAlternates.length === 0) return null;
-    const altNumbers = new Map<string, number>();
-    const seen = { Lead: 0, Follow: 0 };
-    activeHeatAlternates.forEach((c) => {
-      seen[c.role] += 1;
-      altNumbers.set(c.bib, seen[c.role]);
-    });
-    return (
-      <div id="checkin-alternates" className={`p-3 sm:p-4 rounded-xl border ${isDarkMode ? "bg-amber-500/5 border-amber-500/25 text-slate-100" : "bg-amber-50/60 border-amber-300 shadow-sm text-slate-800"}`}>
-        <h3 className="text-sm font-bold font-mono text-amber-500 uppercase tracking-wider mb-1 flex items-center gap-1.5">
-          <Award className="w-4 h-4" />
-          Alternates ({activeHeatAlternates.length})
-        </h3>
-        <p className="text-[11px] text-slate-400 mb-3 leading-relaxed">
-          Check alternates in as they arrive. When you finalize check-in, each finalist who is scratched or not checked in is replaced by the next checked-in alternate on their side.
-        </p>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-200 dark:divide-slate-800">
-          {activeHeatAlternates.map((c) => {
-            const promotion = alternatePromotions.find((p) => p.alternateBib === c.bib);
-            return (
-              <div key={c.bib} id={`alternate-row-${c.bib}`} className={`p-3 transition-all ${c.scratched ? "bg-slate-500/5 text-slate-400 dark:text-slate-500" : ""}`}>
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <div className="min-w-0 flex items-center gap-2">
-                    <span className="text-[10px] font-mono font-bold text-amber-500 whitespace-nowrap">{c.role === "Follow" ? "Follower" : "Leader"} Alt {altNumbers.get(c.bib)}</span>
-                    <span className={`font-mono font-bold text-sm ${c.scratched ? "text-slate-500" : "text-violet-500"}`}>#{c.bib}</span>
-                    <span className={`truncate text-sm font-semibold ${c.scratched ? "line-through decoration-rose-500/40" : ""}`}>{c.name}</span>
-                  </div>
-                  {promotion ? (
-                    <span id={`alternate-promoted-${c.bib}`} className="text-[10px] font-mono font-bold text-green-500 bg-green-500/10 border border-green-500/20 px-2 py-0.5 rounded-full whitespace-nowrap">
-                      In for {promotion.replacesBib ? `#${promotion.replacesBib}` : "an open place"}
-                    </span>
-                  ) : (
-                    <span className="text-[10px] font-mono text-slate-400 whitespace-nowrap">
-                      {c.scratched ? "Scratched" : c.checkedIn ? "Standing by" : "Not here yet"}
-                    </span>
-                  )}
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    id={`alternate-checkin-${c.bib}`}
-                    onClick={() => handleToggleCheckIn(c.bib, c.checkedIn)}
-                    disabled={loadingBib === c.bib || c.scratched}
-                    className={checkInButtonClass(c.checkedIn && !c.scratched)}
-                  >
-                    {c.checkedIn && !c.scratched ? "✓ Checked In" : "Check In"}
-                  </button>
-                  <button
-                    type="button"
-                    id={`alternate-scratch-${c.bib}`}
-                    onClick={() => handleToggleScratch(c.bib, !!c.scratched)}
-                    disabled={loadingBib === c.bib}
-                    className={scratchButtonClass(!!c.scratched)}
-                  >
-                    {c.scratched ? "Unscratch" : "Scratch"}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
     );
   };
 
@@ -1001,7 +965,6 @@ export default function CoordinatorCheckIn({
                   {renderSideColumn("Leaders", filteredLeads, leadsCheckedIn > 0 && leadsCheckedIn === leadsTotal, "No leaders match search.")}
                   {renderSideColumn("Followers", filteredFollows, followsCheckedIn > 0 && followsCheckedIn === followsTotal, "No followers match search.")}
                 </div>
-                {renderAlternates()}
               </>
             ) : (
               <div className="space-y-4">
@@ -1338,6 +1301,7 @@ export default function CoordinatorCheckIn({
                           <td className="p-3 font-medium">
                             <div className="flex items-center gap-2">
                               <span>{c.name}</span>
+                              {renderAlternateTag(c.bib)}
                               {c.scratched && (
                                 <span className="text-[10px] bg-rose-500/10 text-rose-500 px-1.5 py-0.5 rounded font-mono font-bold uppercase">Scratched</span>
                               )}

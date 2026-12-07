@@ -557,8 +557,11 @@ export function getCutGroup(res: { qualified?: boolean; isAlternate?: boolean; t
 // bringing its staged configuration with it.
 export function getQueuedPromotion(settings: AppSettings): Record<string, unknown> {
   return {
-    currentHeatId: settings.queuedHeatId,
+    currentHeatId: settings.queuedHeatId || null,
     queuedHeatId: null,
+    // A line-up still waiting for its check-in sheet moves with its contest.
+    pendingLineup: settings.queuedHeatId ? null : (settings.nextPendingLineup || null),
+    nextPendingLineup: null,
     // Floor Coordinators may already have finalized the queued contest's check-in.
     checkInFinalized: !!settings.queuedCheckInFinalized,
     queuedCheckInFinalized: false,

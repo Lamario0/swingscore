@@ -991,40 +991,11 @@ export default function JudgePortal({
   // The callback and alternate tracker shows on every round with callbacks.
   // Under quota on a raw sheet isn't an error: it just means it isn't finished.
   const showQuotas = judgingStyle === "callback" || isRawPrelim;
+  // A raw prelim sheet counts its Yes marks against the callback quota.
+  const yesTotal = quotaStatuses.reduce((sum, status) => sum + status.yesCount, 0);
+  const callbackTotal = quotaStatuses.reduce((sum, status) => sum + status.quota.callbackCount, 0);
+  const progressLabel = isRawPrelim ? `${yesTotal} / ${callbackTotal} Yes` : null;
   const unmetQuotaColor = judgingStyle === "callback" ? "text-red-500" : "text-amber-500";
-  // Each alternate place, and who holds it, for the tracker.
-  const getAltSlots = (quota: (typeof sheetQuotas)[number]) =>
-    Array.from({ length: Math.min(quota.alternateCount, 3) }, (_, i) => {
-      const label = `Alt ${i + 1}` as CallbackValue;
-      const holders = quota.competitors.filter((c) => localCallbacks[c.bib] === label);
-      return { label, holders };
-    });
-  // One chip per alternate place: who holds it, or that it's still open. Two
-  // dancers on one place is a conflict.
-  const renderAltChips = (quota: (typeof sheetQuotas)[number]) => {
-    const slots = getAltSlots(quota);
-    if (slots.length === 0) return null;
-    return (
-      <span className="flex flex-wrap gap-1 mt-1 sm:justify-end">
-        {slots.map(({ label, holders }) => (
-          <span
-            key={label}
-            id={`alt-tracker-${quota.side || "all"}-${label.replace(" ", "")}`}
-            title={holders.length > 1 ? `${label} is given to more than one dancer` : holders.length === 0 ? `${label} isn't given yet` : `${label}: ${holders[0].name}`}
-            className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border ${
-              holders.length === 1
-                ? "text-amber-500 bg-amber-500/10 border-amber-500/30"
-                : holders.length > 1
-                  ? "text-red-500 bg-red-500/10 border-red-500/40"
-                  : "text-slate-400 border-dashed border-slate-400/50"
-            }`}
-          >
-            {label}: {holders.length === 0 ? "open" : holders.map((h) => `#${getDisplayBib(h.bib, activeHeat?.contestType)}`).join(", ")}
-          </span>
-        ))}
-      </span>
-    );
-  };
 
   const hasJudgeStartedInput = !!(
     (activeHeat && scores.some((s) => s.judgeId === judgeId && s.heatId === activeHeat.id)) ||
@@ -1083,7 +1054,11 @@ export default function JudgePortal({
   // room, and all the leaders followed by all the followers where there isn't.
   const judgesBothSides = sheetQuotas.length > 1;
   // The columns are too narrow for a row's parts to sit side by side.
-  const rawRowLayout = judgesBothSides ? "flex flex-col gap-3" : "flex flex-col lg:flex-row lg:items-center justify-between gap-3 lg:gap-4";
+  // On a phone: name on the left, placement top right, score box below it,
+  // and the drag bar across the whole card underneath.
+  const rawRowLayout = judgesBothSides
+    ? "grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 items-center"
+    : "grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 items-center lg:flex lg:flex-row lg:justify-between lg:gap-4";
   const callbackRowLayout = judgesBothSides ? "flex flex-col gap-3" : "flex flex-col md:flex-row md:items-center justify-between gap-3 md:gap-4";
 
   const renderSheetRow = (c: Competitor, index: number, list: Competitor[]) => {
@@ -1126,7 +1101,7 @@ export default function JudgePortal({
           >
           <div className={rawRowLayout}>
             {/* Bib No. & Name */}
-            <div className="flex items-center gap-3 min-w-[200px]">
+            <div className="col-start-1 row-start-1 row-span-2 lg:order-1 flex items-center gap-3 min-w-0 lg:min-w-[200px]">
               <div className="w-10 h-10 rounded-xl bg-violet-600/10 text-violet-500 font-mono font-bold flex items-center justify-center text-sm border border-violet-500/10 shadow-inner">
                 {showBibs ? `#${getDisplayBib(c.bib, activeHeat?.contestType)}` : index + 1}
               </div>
@@ -1139,7 +1114,7 @@ export default function JudgePortal({
             </div>
 
             {/* 0-100 slider, minus button, raw score, + button */}
-            <div className="flex-1 flex items-center gap-2 sm:gap-3 w-full lg:max-w-md">
+            <div className={`col-span-2 row-start-3 lg:order-2 flex-1 flex items-center gap-2 sm:gap-3 w-full ${judgesBothSides ? "" : "lg:max-w-md"}`}>
               {/* Minus button */}
               <button
                 onClick={() => decreaseScore(c.bib, score > 0 ? score : 75.0)}
@@ -1189,33 +1164,34 @@ export default function JudgePortal({
                 +
               </button>
 
-              {/* Raw score: shown here, and typed here for an exact score */}
-              <input
-                id={`score-input-${c.bib}`}
-                type="text"
-                inputMode="decimal"
-                aria-label={`Score for ${c.name}`}
-                placeholder={isHeatFinals ? "—" : "0.00"}
-                value={scoreDrafts[c.bib] ?? (score > 0 ? score.toFixed(2) : "")}
-                onFocus={(e) => e.target.select()}
-                onChange={(e) => {
-                  const typed = e.target.value.replace(/,/g, ".");
-                  setScoreDrafts((prev) => ({ ...prev, [c.bib]: typed }));
-                }}
-                onBlur={() => commitScoreDraft(c.bib)}
-                onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
-                className={`w-[76px] flex-shrink-0 px-1 py-2 text-center text-xs font-mono font-bold rounded-lg border focus:outline-none focus:ring-2 focus:ring-violet-500 ${
-                  score > 0
-                    ? "text-violet-500 bg-violet-600/10 border-violet-500/15"
-                    : "text-slate-400 bg-slate-500/10 border-slate-500/15"
-                }`}
-              />
             </div>
 
+            {/* Raw score: shown here, and typed here for an exact score */}
+            <input
+              id={`score-input-${c.bib}`}
+              type="text"
+              inputMode="decimal"
+              aria-label={`Score for ${c.name}`}
+              placeholder={isHeatFinals ? "—" : "0.00"}
+              value={scoreDrafts[c.bib] ?? (score > 0 ? score.toFixed(2) : "")}
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => {
+                const typed = e.target.value.replace(/,/g, ".");
+                setScoreDrafts((prev) => ({ ...prev, [c.bib]: typed }));
+              }}
+              onBlur={() => commitScoreDraft(c.bib)}
+              onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+              className={`col-start-2 row-start-2 justify-self-end lg:order-3 w-[76px] flex-shrink-0 px-1 py-2 text-center text-xs font-mono font-bold rounded-lg border focus:outline-none focus:ring-2 focus:ring-violet-500 ${
+                score > 0
+                  ? "text-violet-500 bg-violet-600/10 border-violet-500/15"
+                  : "text-slate-400 bg-slate-500/10 border-slate-500/15"
+              }`}
+            />
+
             {/* Yes/No/Alt status placement */}
-            <div className="flex items-center gap-4">
+            <div className="col-start-2 row-start-1 justify-self-end lg:order-4 flex items-center gap-3 lg:gap-4">
               {/* Computed placement rank */}
-              <div className="text-left sm:text-right min-w-[95px]">
+              <div className="text-right lg:min-w-[95px]">
                 <span className="block text-[9px] font-semibold text-slate-400 font-mono uppercase tracking-wider mb-1">Judge Placement</span>
                 <span className={`text-xs font-mono font-bold px-2.5 py-1 rounded border ${
                   isHeatFinals && score > 0 ? "text-violet-500 bg-violet-600/10 border-violet-500/15" :
@@ -1550,7 +1526,6 @@ export default function JudgePortal({
                       {quota.side && quotaStatuses.length > 1 ? `${quota.side === "Lead" ? "Leaders" : "Followers"}: ` : ""}
                       Callbacks: {yesCount}/{quota.callbackCount} · Alts: {altCount}/{quota.alternateCount}
                     </span>
-                    {renderAltChips(quota)}
                   </span>
                 ))}
                 {judgingStyle === "callback" && !areAltsSatisfied && (
@@ -1564,7 +1539,7 @@ export default function JudgePortal({
             <div className={`text-left sm:text-right transition-opacity duration-200 ${hasJudgeStartedInput ? "opacity-100" : "opacity-40"}`}>
               <span className="text-[10px] font-medium text-slate-400 font-mono block uppercase tracking-wider">Scored Progress</span>
               <span className={`text-sm font-bold font-mono ${hasJudgeStartedInput ? (isSheetComplete && isQuotaReady ? "text-green-500" : "text-amber-500 animate-pulse") : "text-slate-400"}`}>
-                {hasJudgeStartedInput ? `${scoredCount} / ${heatCompetitors.length} ${isRawPrelim ? "Scored" : "Complete"}` : "Deactivated (Not Started)"}
+                {hasJudgeStartedInput ? (progressLabel || `${scoredCount} / ${heatCompetitors.length} Complete`) : "Deactivated (Not Started)"}
               </span>
             </div>
 
@@ -1646,7 +1621,7 @@ export default function JudgePortal({
         }`}>
           <div id="judge-mobile-progress" className="min-w-0 font-mono">
             <span className={`block text-sm font-bold ${isSheetComplete && isQuotaReady ? "text-green-500" : "text-amber-500"}`}>
-              {scoredCount} / {heatCompetitors.length} scored
+              {progressLabel || `${scoredCount} / ${heatCompetitors.length} scored`}
             </span>
             {showQuotas && quotaStatuses.map(({ quota, yesCount, altCount, isMet }) => (
               <span key={quota.side || "all"} className="block">
@@ -1654,7 +1629,6 @@ export default function JudgePortal({
                   {quota.side && quotaStatuses.length > 1 ? `${quota.side === "Lead" ? "Leaders" : "Followers"}: ` : ""}
                   Callbacks {yesCount}/{quota.callbackCount} · Alts {altCount}/{quota.alternateCount}
                 </span>
-                {renderAltChips(quota)}
               </span>
             ))}
           </div>
