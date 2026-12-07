@@ -71,6 +71,17 @@ export interface Heat {
   // Contests created from a previous round's finalists: the dancers who made
   // the cut. The check-in sheet builder offers only these dancers.
   finalistBibs?: string[];
+  // That round's alternates, in the order they step in (each side's Alt 1
+  // first). They're on the check-in sheet but not the judges' sheets: when a
+  // finalist is scratched or hasn't checked in by Finalize, the next checked-in
+  // alternate of the same side takes their place (see utils/alternates).
+  alternateBibs?: string[];
+  // The contest this one was created from, so its results aren't offered for
+  // advancing a second time.
+  sourceHeatId?: string;
+  // The line-up as created, before any alternate was promoted into it, so
+  // reopening and re-finalizing check-in works the promotion out afresh.
+  lineupBeforePromotion?: { competitorBibs: string[]; couples: { id: string; leadBib: string; followBib: string }[] };
   contestType?: "Jack & Jill" | "Strictly Swing" | "Routine";
   heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals";
   isCustom?: boolean;

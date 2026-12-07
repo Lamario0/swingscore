@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Award, Check, Save, User, Clock, AlertTriangle, ChevronUp, ChevronDown, RefreshCw } from "lucide-react";
+import { Award, Check, Save, User, Clock, AlertTriangle, ChevronUp, ChevronDown, RefreshCw, Lock, Unlock } from "lucide-react";
 import { Competitor, Heat, ScoreRecord, JudgingStyle, CallbackValue, AppSettings } from "../types";
 import { checkSheetQuota, getJudgeHeatCompetitors, getSheetQuotas } from "../utils/calculations";
 import { getDisplayBib, projectCompetitorsForHeat, showsBibs } from "../utils/partners";
@@ -25,6 +25,8 @@ interface JudgePortalProps {
   onClaimJudge: (name: string) => Promise<void>;
   onReleaseJudge: (name: string) => Promise<void>;
   onFinalizeSheet: (key: string, name: string) => Promise<void>;
+  // Unlocks a finalized sheet so the judge can change it.
+  onReopenSheet: (key: string) => Promise<void>;
   // The judge name (if any) that THIS browser has already claimed, so it can
   // still re-select that same name after a logout or refresh even though the
   // name is otherwise locked out for everyone else.
@@ -46,6 +48,7 @@ export default function JudgePortal({
   onClaimJudge,
   onReleaseJudge,
   onFinalizeSheet,
+  onReopenSheet,
   myClaimedJudge,
 }: JudgePortalProps) {
   const [claimError, setClaimError] = useState("");
@@ -57,6 +60,7 @@ export default function JudgePortal({
   // What the judge is typing into a score box, saved once they leave the box.
   const [scoreDrafts, setScoreDrafts] = useState<{ [bib: string]: string }>({});
   const [isFinalizing, setIsFinalizing] = useState(false);
+  const [isReopening, setIsReopening] = useState(false);
   const [finalizeError, setFinalizeError] = useState("");
   const isSheetFinalized =!!(activeHeatId && settings.finalizedSheets?.includes(`${activeHeatId}:${judgeId}`));
 
@@ -634,7 +638,8 @@ export default function JudgePortal({
 
   const getRawRankStatus = (bib: string) => {
     const currentScore = localScores[bib] || 0;
-    if (currentScore === 0) return "—";
+    // Untouched: the lowest score, so a No.
+    if (currentScore === 0) return "No";
 
     const { competitors: sideCompetitors, callbackCount, alternateCount } = getSideQuota(bib);
     const scored = [...sideCompetitors]
@@ -783,13 +788,20 @@ export default function JudgePortal({
     }
   };
 
+  // A raw-scored round that isn't a Finals doesn't need every dancer touched:
+  // one left alone gets the lowest score and a No. The slider still starts at
+  // 75 once the judge moves it. A Finals needs each couple's own score.
+  const isRawPrelim = judgingStyle === "raw" && !isHeatFinals;
+
   // Statistics about current judge sheet
   const scoredCount = judgingStyle === "callback"
     ? heatCompetitors.length
     : heatCompetitors.filter((c) => (localScores[c.bib] || 0) > 0).length;
   const isSheetComplete = judgingStyle === "callback"
     ? true
-    : heatCompetitors.length > 0 && scoredCount === heatCompetitors.length;
+    : isRawPrelim
+      ? heatCompetitors.length > 0
+      : heatCompetitors.length > 0 && scoredCount === heatCompetitors.length;
 
   // Let's check for duplicate ranks in placement style
   const assignedPlacements = (Object.values(localScores) as number[]).filter((v) => v > 0);
@@ -969,13 +981,50 @@ export default function JudgePortal({
   const quotaStatuses = sheetQuotas.map((quota) => ({ quota, ...checkSheetQuota(quota, (bib) => localCallbacks[bib]) }));
   const areAltsSatisfied = quotaStatuses.every((status) => status.areAltsSatisfied);
   const isQuotaSatisfied = quotaStatuses.every((status) => status.isMet);
-  const isQuotaReady = (judgingStyle !== "callback") ? true : isQuotaSatisfied;
-  const canFinalize = isSheetComplete && isQuotaReady && tiedBibs.size === 0 && !isFinalizing;
-  // A raw score sheet works callbacks out by itself, so its quotas only need
-  // showing when one sheet covers both sides. Under quota isn't an error there:
-  // it just means the sheet isn't finished.
-  const showQuotas = judgingStyle === "callback" || (judgingStyle === "raw" && sheetQuotas.length > 1);
+  // A raw sheet works its Yes and Alt marks out from the scores, so it's ready
+  // once enough dancers are scored to fill them; everyone else is a No.
+  const isRawQuotaFilled = sheetQuotas.every((quota) =>
+    quota.competitors.filter((c) => (localScores[c.bib] || 0) > 0).length >=
+      Math.min(quota.callbackCount + quota.alternateCount, quota.competitors.length));
+  const isQuotaReady = judgingStyle === "callback" ? isQuotaSatisfied : isRawPrelim ? isRawQuotaFilled : true;
+  const canFinalize = isSheetComplete && isQuotaReady && tiedBibs.size === 0 && !isFinalizing && !isSheetFinalized;
+  // The callback and alternate tracker shows on every round with callbacks.
+  // Under quota on a raw sheet isn't an error: it just means it isn't finished.
+  const showQuotas = judgingStyle === "callback" || isRawPrelim;
   const unmetQuotaColor = judgingStyle === "callback" ? "text-red-500" : "text-amber-500";
+  // Each alternate place, and who holds it, for the tracker.
+  const getAltSlots = (quota: (typeof sheetQuotas)[number]) =>
+    Array.from({ length: Math.min(quota.alternateCount, 3) }, (_, i) => {
+      const label = `Alt ${i + 1}` as CallbackValue;
+      const holders = quota.competitors.filter((c) => localCallbacks[c.bib] === label);
+      return { label, holders };
+    });
+  // One chip per alternate place: who holds it, or that it's still open. Two
+  // dancers on one place is a conflict.
+  const renderAltChips = (quota: (typeof sheetQuotas)[number]) => {
+    const slots = getAltSlots(quota);
+    if (slots.length === 0) return null;
+    return (
+      <span className="flex flex-wrap gap-1 mt-1 sm:justify-end">
+        {slots.map(({ label, holders }) => (
+          <span
+            key={label}
+            id={`alt-tracker-${quota.side || "all"}-${label.replace(" ", "")}`}
+            title={holders.length > 1 ? `${label} is given to more than one dancer` : holders.length === 0 ? `${label} isn't given yet` : `${label}: ${holders[0].name}`}
+            className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border ${
+              holders.length === 1
+                ? "text-amber-500 bg-amber-500/10 border-amber-500/30"
+                : holders.length > 1
+                  ? "text-red-500 bg-red-500/10 border-red-500/40"
+                  : "text-slate-400 border-dashed border-slate-400/50"
+            }`}
+          >
+            {label}: {holders.length === 0 ? "open" : holders.map((h) => `#${getDisplayBib(h.bib, activeHeat?.contestType)}`).join(", ")}
+          </span>
+        ))}
+      </span>
+    );
+  };
 
   const hasJudgeStartedInput = !!(
     (activeHeat && scores.some((s) => s.judgeId === judgeId && s.heatId === activeHeat.id)) ||
@@ -986,8 +1035,9 @@ export default function JudgePortal({
   const handleFinalizeClick = async () => {
     if (!canFinalize || !activeHeatId) return;
     // A callback sheet shows untouched dancers as "No" without saving anything
-    // for them; record that "No" so the submitted sheet is complete.
-    if (judgingStyle === "callback" && activeHeat) {
+    // for them, and a raw sheet gives them the lowest score; record that so the
+    // submitted sheet is complete.
+    if ((judgingStyle === "callback" || isRawPrelim) && activeHeat) {
       const savedBibs = new Set(scores.filter((s) => s.judgeId === judgeId && s.heatId === activeHeat.id).map((s) => s.competitorBib));
       for (const c of heatCompetitors) {
         if (!savedBibs.has(c.bib)) await triggerSave(c.bib, localScores[c.bib] || 0, localCallbacks[c.bib] || "No");
@@ -1005,6 +1055,21 @@ export default function JudgePortal({
       setFinalizeError(err.message);
     } finally {
       setIsFinalizing(false);
+    }
+  };
+
+  // A finalized sheet is locked, like the Floor Coordinator's check-in sheet,
+  // until the judge unlocks it to make a change and finalizes it again.
+  const handleReopenClick = async () => {
+    if (!activeHeatId || !isSheetFinalized) return;
+    setFinalizeError("");
+    setIsReopening(true);
+    try {
+      await onReopenSheet(`${activeHeatId}:${judgeId}`);
+    } catch (err: any) {
+      setFinalizeError(err.message);
+    } finally {
+      setIsReopening(false);
     }
   };
 
@@ -1130,7 +1195,7 @@ export default function JudgePortal({
                 type="text"
                 inputMode="decimal"
                 aria-label={`Score for ${c.name}`}
-                placeholder="—"
+                placeholder={isHeatFinals ? "—" : "0.00"}
                 value={scoreDrafts[c.bib] ?? (score > 0 ? score.toFixed(2) : "")}
                 onFocus={(e) => e.target.select()}
                 onChange={(e) => {
@@ -1156,6 +1221,7 @@ export default function JudgePortal({
                   isHeatFinals && score > 0 ? "text-violet-500 bg-violet-600/10 border-violet-500/15" :
                   rawResult === "Yes" ? "text-green-500 bg-green-500/10 border-green-500/15" :
                   rawResult.startsWith("Alt") ? "text-amber-500 bg-amber-500/10 border-amber-500/15" :
+                  rawResult === "No" ? "text-red-500 bg-red-500/10 border-red-500/20" :
                   "text-slate-400 bg-slate-500/10 border-slate-500/15"
                 }`}>
                   {rawResult}
@@ -1220,10 +1286,18 @@ export default function JudgePortal({
                 <select
                   value={callbackVal}
                   onChange={(e) => handleCallbackChange(c.bib, e.target.value as CallbackValue)}
-                  className={`text-xs px-3 py-2 rounded-xl border focus:outline-none focus:ring-2 focus:ring-violet-500 font-mono w-full ${
-                    isDarkMode
-                      ? "bg-slate-800 border-slate-700 text-slate-100"
-                      : "bg-slate-50 border-slate-200 text-slate-800"
+                  className={`text-xs px-3 py-2 rounded-xl border focus:outline-none focus:ring-2 focus:ring-violet-500 font-mono font-bold w-full ${
+                    callbackVal === "No"
+                      ? isDarkMode
+                        ? "bg-red-500/10 border-red-500/40 text-red-400"
+                        : "bg-red-50 border-red-300 text-red-600"
+                      : callbackVal === "Yes"
+                        ? isDarkMode
+                          ? "bg-slate-800 border-green-500/40 text-green-400"
+                          : "bg-slate-50 border-green-300 text-green-700"
+                        : isDarkMode
+                          ? "bg-slate-800 border-amber-500/40 text-amber-400"
+                          : "bg-slate-50 border-amber-300 text-amber-700"
                   }`}
                 >
                   <option value="No">No (Unselected)</option>
@@ -1471,9 +1545,12 @@ export default function JudgePortal({
                   Callback Quota
                 </span>
                 {quotaStatuses.map(({ quota, yesCount, altCount, isMet }) => (
-                  <span key={quota.side || "all"} className={`text-xs font-bold font-mono block ${isMet ? "text-green-500" : unmetQuotaColor}`}>
-                    {quota.side && quotaStatuses.length > 1 ? `${quota.side === "Lead" ? "Leaders" : "Followers"}: ` : ""}
-                    Callbacks: {yesCount}/{quota.callbackCount} · Alts: {altCount}/{quota.alternateCount}
+                  <span key={quota.side || "all"} className="block mb-1 last:mb-0">
+                    <span className={`text-xs font-bold font-mono block ${isMet ? "text-green-500" : unmetQuotaColor}`}>
+                      {quota.side && quotaStatuses.length > 1 ? `${quota.side === "Lead" ? "Leaders" : "Followers"}: ` : ""}
+                      Callbacks: {yesCount}/{quota.callbackCount} · Alts: {altCount}/{quota.alternateCount}
+                    </span>
+                    {renderAltChips(quota)}
                   </span>
                 ))}
                 {judgingStyle === "callback" && !areAltsSatisfied && (
@@ -1486,8 +1563,8 @@ export default function JudgePortal({
 
             <div className={`text-left sm:text-right transition-opacity duration-200 ${hasJudgeStartedInput ? "opacity-100" : "opacity-40"}`}>
               <span className="text-[10px] font-medium text-slate-400 font-mono block uppercase tracking-wider">Scored Progress</span>
-              <span className={`text-sm font-bold font-mono ${hasJudgeStartedInput ? (isSheetComplete ? "text-green-500" : "text-amber-500 animate-pulse") : "text-slate-400"}`}>
-                {hasJudgeStartedInput ? `${scoredCount} / ${heatCompetitors.length} Complete` : "Deactivated (Not Started)"}
+              <span className={`text-sm font-bold font-mono ${hasJudgeStartedInput ? (isSheetComplete && isQuotaReady ? "text-green-500" : "text-amber-500 animate-pulse") : "text-slate-400"}`}>
+                {hasJudgeStartedInput ? `${scoredCount} / ${heatCompetitors.length} ${isRawPrelim ? "Scored" : "Complete"}` : "Deactivated (Not Started)"}
               </span>
             </div>
 
@@ -1520,12 +1597,24 @@ export default function JudgePortal({
         </div>
 
         {isSheetFinalized && (
-          <div className="mt-4 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 text-xs font-medium flex items-center gap-2.5 animate-fade-in">
-            <Check className="w-5 h-5 flex-shrink-0 bg-emerald-500 text-slate-900 rounded-full p-0.5" />
-            <div>
-              <strong className="block text-sm font-bold">Sheet Finalized & Locked!</strong>
-              <span>Your scores and callbacks have been successfully registered on the central server and are secure.</span>
+          <div id="judge-sheet-locked" className="mt-4 p-4 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs font-medium flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-fade-in">
+            <div className="flex items-center gap-2.5">
+              <Lock className="w-5 h-5 flex-shrink-0 text-amber-500" />
+              <div>
+                <strong className="block text-sm font-bold text-amber-500 font-mono uppercase tracking-wider">Sheet Finalized & Locked</strong>
+                <span className="text-slate-400">Your scores and callbacks are saved and can't be changed. To fix something, unlock the sheet, then finalize it again.</span>
+              </div>
             </div>
+            <button
+              id="judge-reopen-btn"
+              type="button"
+              disabled={isReopening}
+              onClick={handleReopenClick}
+              className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 shadow-md transition-all disabled:opacity-60 whitespace-nowrap"
+            >
+              <Unlock className="w-4 h-4" />
+              {isReopening ? "Unlocking..." : "Unlock & Reopen Sheet"}
+            </button>
           </div>
         )}
 
@@ -1556,13 +1645,16 @@ export default function JudgePortal({
           isDarkMode ? "bg-slate-900 border-slate-800" : "bg-white border-slate-200"
         }`}>
           <div id="judge-mobile-progress" className="min-w-0 font-mono">
-            <span className={`block text-sm font-bold ${isSheetComplete ? "text-green-500" : "text-amber-500"}`}>
+            <span className={`block text-sm font-bold ${isSheetComplete && isQuotaReady ? "text-green-500" : "text-amber-500"}`}>
               {scoredCount} / {heatCompetitors.length} scored
             </span>
             {showQuotas && quotaStatuses.map(({ quota, yesCount, altCount, isMet }) => (
-              <span key={quota.side || "all"} className={`block text-[11px] font-bold ${isMet ? "text-green-500" : unmetQuotaColor}`}>
-                {quota.side && quotaStatuses.length > 1 ? `${quota.side === "Lead" ? "Leaders" : "Followers"}: ` : ""}
-                Callbacks {yesCount}/{quota.callbackCount} · Alts {altCount}/{quota.alternateCount}
+              <span key={quota.side || "all"} className="block">
+                <span className={`block text-[11px] font-bold ${isMet ? "text-green-500" : unmetQuotaColor}`}>
+                  {quota.side && quotaStatuses.length > 1 ? `${quota.side === "Lead" ? "Leaders" : "Followers"}: ` : ""}
+                  Callbacks {yesCount}/{quota.callbackCount} · Alts {altCount}/{quota.alternateCount}
+                </span>
+                {renderAltChips(quota)}
               </span>
             ))}
           </div>
@@ -1579,8 +1671,12 @@ export default function JudgePortal({
         </div>
       )}
 
-      {/* Competitors List for Scoring */}
-      <div className="space-y-4">
+      {/* Competitors List for Scoring: read-only while the sheet is finalized */}
+      <div
+        id="judge-sheet-rows"
+        inert={isSheetFinalized}
+        className={`space-y-4 transition-all duration-300 ${isSheetFinalized ? "opacity-40 grayscale select-none pointer-events-none" : ""}`}
+      >
         {/* Total number of competitors in that role above the first name */}
         <div className="p-3 bg-violet-500/10 border border-violet-500/20 rounded-xl flex items-center justify-between">
           <span className="text-xs font-mono font-bold text-violet-400 uppercase tracking-wider">

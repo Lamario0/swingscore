@@ -982,6 +982,149 @@ test("a sheet can't be finalized until all its scores are saved", async () => {
   assert.deepEqual((await readState(community.communityId)).settings.finalizedSheets, [key]);
 });
 
+test("a finalized sheet reopens for its own judge or the Admin, and nobody else", async () => {
+  const community = await createCommunity("Reopen Test");
+  const [judgeA, judgeB, borrower, admin] = await Promise.all(["judge", "judge", "judge", "admin"].map(async (role) => {
+    const device = new Device();
+    await device.connect(community.gatewayCode);
+    await device.login(role, (community.passcodes as any)[role]);
+    return device;
+  }));
+  await withCommunityState(community.communityId, (state) => {
+    state.heats = [{ id: "heat1", name: "Empty", division: "Novice", role: "Lead", competitorBibs: [] }];
+  });
+  const key = "heat1:Judge A";
+  await judgeA.ok("/api/judge/claim", { name: "Judge A" });
+  await judgeA.ok("/api/judge/finalize", { key, name: "Judge A" });
+
+  // Another judge can't unlock Judge A's sheet.
+  await judgeB.ok("/api/judge/claim", { name: "Judge B" });
+  assert.equal((await judgeB.call("/api/judge/reopen", { key })).status, 403);
+
+  // While another device holds the name, Judge A's device can't take it back.
+  await borrower.ok("/api/judge/claim", { name: "Judge A" });
+  assert.equal((await judgeA.call("/api/judge/reopen", { key })).status, 409);
+  assert.deepEqual((await readState(community.communityId)).settings.finalizedSheets, [key]);
+  await borrower.ok("/api/judge/release", { name: "Judge A" });
+
+  await judgeA.ok("/api/judge/reopen", { key });
+  let { settings } = await readState(community.communityId);
+  assert.deepEqual(settings.finalizedSheets, []);
+  assert.deepEqual([...settings.claimedJudges!].sort(), ["Judge A", "Judge B"]);
+
+  // The Admin can unlock it too, without claiming the name.
+  await judgeA.ok("/api/judge/finalize", { key, name: "Judge A" });
+  await admin.ok("/api/judge/reopen", { key });
+  ({ settings } = await readState(community.communityId));
+  assert.deepEqual(settings.finalizedSheets, []);
+  assert.deepEqual(settings.claimedJudges, ["Judge B"]);
+});
+
+test("a round made from finalists keeps its alternates and where it came from", async () => {
+  const community = await createCommunity("Alternates Create Test");
+  const admin = new Device();
+  await admin.connect(community.gatewayCode);
+  await admin.login("admin", community.passcodes.admin);
+
+  const { heat } = await admin.ok("/api/heats/create", {
+    name: "Novice Finals", division: "Novice", role: "Mixed", target: "live",
+    competitorBibs: ["1_11"], couples: [{ id: "1_11", leadBib: "1", followBib: "11" }],
+    finalistBibs: ["1", "11"], alternateBibs: ["3", "13"], sourceHeatId: "prelim"
+  });
+  assert.deepEqual(heat.alternateBibs, ["3", "13"]);
+  assert.equal(heat.sourceHeatId, "prelim");
+
+  // Alternates only belong to a round with finalists.
+  const { heat: plain } = await admin.ok("/api/heats/create", {
+    name: "Novice Prelim", division: "Novice", role: "Lead", competitorBibs: ["1"], alternateBibs: ["3"]
+  });
+  assert.equal(plain.alternateBibs, undefined);
+});
+
+// Leaders 1, 2 and Alt 3; followers 11, 12 and Alt 13.
+const finalsRoster = (status: Record<string, { checkedIn?: boolean; scratched?: boolean }>, heatId: string) =>
+  [["1", "Lead"], ["2", "Lead"], ["3", "Lead"], ["11", "Follow"], ["12", "Follow"], ["13", "Follow"]].map(([bib, role]) => ({
+    ...dancer(bib, `Dancer ${bib}`, role), heatStatus: { [heatId]: status[bib] || {} }
+  })) as any[];
+
+test("finalizing check-in puts the next checked-in alternate in for a missing finalist", async () => {
+  const community = await createCommunity("Alternates Live Test");
+  const coordinator = new Device();
+  await coordinator.connect(community.gatewayCode);
+  await coordinator.login("coordinator", community.passcodes.coordinator);
+  const original = [{ id: "1_11", leadBib: "1", followBib: "11" }, { id: "2_12", leadBib: "2", followBib: "12" }];
+  await withCommunityState(community.communityId, (state) => {
+    // Leader 2 hasn't checked in; both alternates have.
+    state.competitors = finalsRoster({ "1": { checkedIn: true }, "3": { checkedIn: true }, "11": { checkedIn: true }, "12": { checkedIn: true }, "13": { checkedIn: true } }, "finals");
+    state.heats = [{
+      id: "finals", name: "Novice Finals", division: "Novice", role: "Mixed", heatType: "Finals", contestType: "Jack & Jill", isCustom: true,
+      competitorBibs: original.map((c) => c.id), couples: original,
+      finalistBibs: ["1", "2", "11", "12"], alternateBibs: ["3", "13"], sourceHeatId: "prelim"
+    }];
+    Object.assign(state.settings, { currentHeatId: "finals", checkInFinalized: false });
+  });
+
+  await coordinator.ok("/api/settings", { checkInFinalized: true });
+  let finals = (await readState(community.communityId)).heats.find((h) => h.id === "finals")!;
+  assert.deepEqual(finals.couples, [{ id: "1_11", leadBib: "1", followBib: "11" }, { id: "3_12", leadBib: "3", followBib: "12" }]);
+  assert.deepEqual(finals.competitorBibs, ["1_11", "3_12"]);
+  assert.deepEqual(finals.lineupBeforePromotion?.couples, original);
+
+  // Leader 2 turns up after all: reopening check-in and finalizing again
+  // works from the original line-up, so the finalist gets their place back.
+  await coordinator.ok("/api/settings", { checkInFinalized: false });
+  await coordinator.ok("/api/check-in", { bib: "2", heatId: "finals", checkedIn: true });
+  await coordinator.ok("/api/settings", { checkInFinalized: true });
+  finals = (await readState(community.communityId)).heats.find((h) => h.id === "finals")!;
+  assert.deepEqual(finals.couples, original);
+  assert.deepEqual(finals.competitorBibs, ["1_11", "2_12"]);
+});
+
+test("a round made from finalists never re-syncs with everyone who's checked in", async () => {
+  const community = await createCommunity("Finalists Keep Test");
+  const admin = new Device();
+  await admin.connect(community.gatewayCode);
+  await admin.login("admin", community.passcodes.admin);
+  const couples = [{ id: "1_11", leadBib: "1", followBib: "11" }];
+  await withCommunityState(community.communityId, (state) => {
+    // Everyone's checked in, but only one couple made the Finals.
+    state.competitors = finalsRoster(Object.fromEntries(["1", "2", "3", "11", "12", "13"].map((bib) => [bib, { checkedIn: true }])), "finals");
+    state.heats = [{
+      id: "finals", name: "Novice Finals", division: "Novice", role: "Mixed", heatType: "Finals", contestType: "Jack & Jill", isCustom: true,
+      competitorBibs: ["1_11"], couples, finalistBibs: ["1", "11"]
+    }];
+  });
+
+  await admin.ok("/api/heats/update", { heatId: "finals", isCustom: false });
+  const finals = (await readState(community.communityId)).heats.find((h) => h.id === "finals")!;
+  assert.deepEqual(finals.couples, couples);
+  assert.deepEqual(finals.competitorBibs, ["1_11"]);
+});
+
+test("finalizing the Next Contest's check-in promotes alternates on a sheet without couples", async () => {
+  const community = await createCommunity("Alternates Next Test");
+  const coordinator = new Device();
+  await coordinator.connect(community.gatewayCode);
+  await coordinator.login("coordinator", community.passcodes.coordinator);
+  await withCommunityState(community.communityId, (state) => {
+    // Follower 12 is scratched; leader Alt 3 never checked in, so no leader moves.
+    state.competitors = finalsRoster({ "1": { checkedIn: true }, "2": { checkedIn: true }, "11": { checkedIn: true }, "12": { checkedIn: true, scratched: true }, "13": { checkedIn: true } }, "semi");
+    state.heats = [
+      { id: "live", name: "Advanced Finals", division: "Advanced", role: "Mixed", heatType: "Finals", competitorBibs: [] },
+      {
+        id: "semi", name: "Novice Semi-Final", division: "Novice", role: "Mixed", heatType: "Semi-Final", contestType: "Jack & Jill", isCustom: true,
+        competitorBibs: ["1", "2", "11", "12"], couples: [], finalistBibs: ["1", "2", "11", "12"], alternateBibs: ["3", "13"]
+      }
+    ];
+    Object.assign(state.settings, { currentHeatId: "live", queuedHeatId: "semi", queuedCheckInFinalized: false });
+  });
+
+  await coordinator.ok("/api/settings", { queuedCheckInFinalized: true });
+  const semi = (await readState(community.communityId)).heats.find((h) => h.id === "semi")!;
+  assert.deepEqual(semi.competitorBibs, ["1", "2", "11", "13"]);
+  assert.deepEqual(semi.lineupBeforePromotion?.competitorBibs, ["1", "2", "11", "12"]);
+});
+
 test("deleting the Live Contest promotes the Next Contest", async () => {
   const community = await createCommunity("Delete Live Test");
   const admin = new Device();

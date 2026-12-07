@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { UserCheck, Search, Users, ShieldAlert, CheckSquare, Trash2, Award, Lock, X, Edit } from "lucide-react";
 import { Competitor, AppSettings, Heat, ContestEntryFields } from "../types";
+import { getAlternatePromotions, getOriginalLineup } from "../utils/alternates";
 import { findRegisteredPartner, getContestEntry, getContestRole, isPartneredContest, isRegisteredFor, projectCompetitorsForHeat, validateContestEntries } from "../utils/partners";
 import ContestEntryInputs, { emptyContestEntries, contestEntriesFrom } from "./ContestEntryInputs";
 
@@ -149,8 +150,19 @@ export default function CoordinatorCheckIn({
     !!c && !!activeHeat && isRegisteredFor(c, activeContestType, activeHeat.division);
   // Each dancer as this heat sees them: their entry's division and role.
   const heatRoster = activeHeat ? projectCompetitorsForHeat(competitors, activeHeat) : competitors;
+  // A round made from a previous round's finalists lists its finalists as
+  // created, even once alternates have stepped in at Finalize; the alternates
+  // have their own list below with who they're in for.
+  const sheetBibs = activeHeat ? getOriginalLineup(activeHeat).competitorBibs : [];
+  const alternatePromotions = activeHeat ? getAlternatePromotions(activeHeat, competitors) : [];
+  const activeHeatAlternates = activeHeat
+    ? (activeHeat.alternateBibs || []).flatMap((bib) => {
+        const dancer = heatRoster.find((c) => c.bib === bib);
+        return dancer ? [dancer] : [];
+      })
+    : [];
   const activeHeatCompetitors = activeHeat
-    ? activeHeat.competitorBibs
+    ? sheetBibs
         .flatMap((bib) => {
           const comp = heatRoster.find((c) => c.bib === bib);
           if (comp) return isEntrant(comp) ? [comp] : [];
@@ -636,6 +648,75 @@ export default function CoordinatorCheckIn({
     );
   };
 
+  // The previous round's alternates. They're checked in like anyone else; at
+  // Finalize, each finalist who is scratched or not checked in gives their
+  // place to the next checked-in alternate on their side.
+  const renderAlternates = () => {
+    if (activeHeatAlternates.length === 0) return null;
+    const altNumbers = new Map<string, number>();
+    const seen = { Lead: 0, Follow: 0 };
+    activeHeatAlternates.forEach((c) => {
+      seen[c.role] += 1;
+      altNumbers.set(c.bib, seen[c.role]);
+    });
+    return (
+      <div id="checkin-alternates" className={`p-3 sm:p-4 rounded-xl border ${isDarkMode ? "bg-amber-500/5 border-amber-500/25 text-slate-100" : "bg-amber-50/60 border-amber-300 shadow-sm text-slate-800"}`}>
+        <h3 className="text-sm font-bold font-mono text-amber-500 uppercase tracking-wider mb-1 flex items-center gap-1.5">
+          <Award className="w-4 h-4" />
+          Alternates ({activeHeatAlternates.length})
+        </h3>
+        <p className="text-[11px] text-slate-400 mb-3 leading-relaxed">
+          Check alternates in as they arrive. When you finalize check-in, each finalist who is scratched or not checked in is replaced by the next checked-in alternate on their side.
+        </p>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-200 dark:divide-slate-800">
+          {activeHeatAlternates.map((c) => {
+            const promotion = alternatePromotions.find((p) => p.alternateBib === c.bib);
+            return (
+              <div key={c.bib} id={`alternate-row-${c.bib}`} className={`p-3 transition-all ${c.scratched ? "bg-slate-500/5 text-slate-400 dark:text-slate-500" : ""}`}>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="min-w-0 flex items-center gap-2">
+                    <span className="text-[10px] font-mono font-bold text-amber-500 whitespace-nowrap">{c.role === "Follow" ? "Follower" : "Leader"} Alt {altNumbers.get(c.bib)}</span>
+                    <span className={`font-mono font-bold text-sm ${c.scratched ? "text-slate-500" : "text-violet-500"}`}>#{c.bib}</span>
+                    <span className={`truncate text-sm font-semibold ${c.scratched ? "line-through decoration-rose-500/40" : ""}`}>{c.name}</span>
+                  </div>
+                  {promotion ? (
+                    <span id={`alternate-promoted-${c.bib}`} className="text-[10px] font-mono font-bold text-green-500 bg-green-500/10 border border-green-500/20 px-2 py-0.5 rounded-full whitespace-nowrap">
+                      In for {promotion.replacesBib ? `#${promotion.replacesBib}` : "an open place"}
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-mono text-slate-400 whitespace-nowrap">
+                      {c.scratched ? "Scratched" : c.checkedIn ? "Standing by" : "Not here yet"}
+                    </span>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    id={`alternate-checkin-${c.bib}`}
+                    onClick={() => handleToggleCheckIn(c.bib, c.checkedIn)}
+                    disabled={loadingBib === c.bib || c.scratched}
+                    className={checkInButtonClass(c.checkedIn && !c.scratched)}
+                  >
+                    {c.checkedIn && !c.scratched ? "✓ Checked In" : "Check In"}
+                  </button>
+                  <button
+                    type="button"
+                    id={`alternate-scratch-${c.bib}`}
+                    onClick={() => handleToggleScratch(c.bib, !!c.scratched)}
+                    disabled={loadingBib === c.bib}
+                    className={scratchButtonClass(!!c.scratched)}
+                  >
+                    {c.scratched ? "Unscratch" : "Scratch"}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
   const renderSideColumn = (title: string, list: Competitor[], isComplete: boolean, emptyText: string) => (
     <div className={`p-3 sm:p-4 rounded-xl border ${isDarkMode ? "bg-slate-900/40 border-slate-800 text-slate-100" : "bg-white border-slate-200 shadow-sm text-slate-800"}`}>
       <h3 className="text-sm font-bold font-mono text-slate-400 uppercase tracking-wider mb-3 flex items-center gap-1.5 border-b pb-2 border-slate-150 dark:border-slate-800">
@@ -915,10 +996,13 @@ export default function CoordinatorCheckIn({
           <div className="space-y-6">
 
             {!isActiveHeatPartnered ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {renderSideColumn("Leaders", filteredLeads, leadsCheckedIn > 0 && leadsCheckedIn === leadsTotal, "No leaders match search.")}
-                {renderSideColumn("Followers", filteredFollows, followsCheckedIn > 0 && followsCheckedIn === followsTotal, "No followers match search.")}
-              </div>
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {renderSideColumn("Leaders", filteredLeads, leadsCheckedIn > 0 && leadsCheckedIn === leadsTotal, "No leaders match search.")}
+                  {renderSideColumn("Followers", filteredFollows, followsCheckedIn > 0 && followsCheckedIn === followsTotal, "No followers match search.")}
+                </div>
+                {renderAlternates()}
+              </>
             ) : (
               <div className="space-y-4">
                 {/* Partnerships: one line per couple */}
@@ -1171,6 +1255,11 @@ export default function CoordinatorCheckIn({
                     <p className="text-xs text-slate-400 mt-1 leading-relaxed">
                       There are still <strong className="text-amber-500 font-mono">{(activeHeatCompetitors.filter(c => !c.scratched && !c.checkedIn).length)}</strong> competitor(s) marked as absent. Please verify if they should be scratched or if they have arrived before finalizing.
                     </p>
+                    {alternatePromotions.length > 0 && (
+                      <p id="finalize-alternates-note" className="text-xs text-green-500 mt-1 leading-relaxed">
+                        Finalizing now puts {alternatePromotions.map((p) => `#${p.alternateBib} in for ${p.replacesBib ? `#${p.replacesBib}` : "an open place"}`).join(", ")}.
+                      </p>
+                    )}
                     <div className="flex gap-3 mt-3">
                       <button
                         onClick={async () => {

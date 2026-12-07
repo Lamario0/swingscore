@@ -169,6 +169,20 @@ test("Admin can score for any judge, for the simulator", async () => {
   await assertSucceeds(setDoc(doc(device(A, ["admin"]), scorePath(A, s)), s));
 });
 
+test("a finalized sheet is locked to its judge until it's reopened", async () => {
+  await env.withSecurityRulesDisabled((context) =>
+    setDoc(doc(context.firestore(), `communities/${A}/settings/main`), { finalizedSheets: [`${LIVE_HEAT}:Judge A`] }, { merge: true }));
+  const locked = score(LIVE_HEAT, "Judge A", "2");
+  const otherSheet = score(PUBLISHED_HEAT, "Judge A", "2");
+  await assertFails(setDoc(doc(device(A, ["judge"], { judgeName: "Judge A" }), scorePath(A, locked)), locked));
+  await assertSucceeds(setDoc(doc(device(A, ["judge"], { judgeName: "Judge A" }), scorePath(A, otherSheet)), otherSheet));
+  await assertSucceeds(setDoc(doc(device(A, ["admin"]), scorePath(A, locked)), locked));
+
+  await env.withSecurityRulesDisabled((context) =>
+    setDoc(doc(context.firestore(), `communities/${A}/settings/main`), { finalizedSheets: [] }, { merge: true }));
+  await assertSucceeds(setDoc(doc(device(A, ["judge"], { judgeName: "Judge A" }), scorePath(A, locked)), locked));
+});
+
 test("non-judges can't score", async () => {
   const s = score(LIVE_HEAT, "Judge A", "2");
   await assertFails(setDoc(doc(device(A), scorePath(A, s)), s));

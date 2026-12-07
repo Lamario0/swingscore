@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Award, Medal, Landmark, Check, AlertCircle, TrendingUp, Users, RefreshCw, Lock } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Award, Medal, Landmark, Check, AlertCircle, TrendingUp, Users, Lock, ChevronDown } from "lucide-react";
 import { Competitor, Heat, ScoreRecord, AppSettings } from "../types";
 import { CompetitorResult, CUT_GROUP_LABELS, formatPlacement, formatRelativePlacements, getContestOptions, getContestOutcome, getCutGroup, isResultNameHidden } from "../utils/calculations";
 import { getDisplayBib, isCouplesHeat, showsBibs } from "../utils/partners";
@@ -20,13 +20,30 @@ export default function ResultsDashboard({
   scores,
   settings,
   isDarkMode,
-  onRefresh,
   canPreviewDrafts
 }: ResultsDashboardProps) {
   const [selectedHeatId, setSelectedHeatId] = useState<string | null>(null);
   const [sideTab, setSideTab] = useState<"Lead" | "Follow">("Lead");
-  const [syncing, setSyncing] = useState(false);
   const [bypassSuccess, setBypassSuccess] = useState(false);
+  // The contest picker wraps long names onto more lines, which a plain select
+  // can't do on a phone. It closes on a choice, a click outside or Escape.
+  const [isPickerOpen, setIsPickerOpen] = useState(false);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!isPickerOpen) return;
+    const closeOnOutside = (e: PointerEvent) => {
+      if (!pickerRef.current?.contains(e.target as Node)) setIsPickerOpen(false);
+    };
+    const closeOnEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsPickerOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOnOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [isPickerOpen]);
 
   const visibleHeats = bypassSuccess 
     ? heats 
@@ -37,15 +54,6 @@ export default function ResultsDashboard({
 
   const activeHeatId = selectedHeatId || (visibleHeats.find(h => h.id === settings.currentHeatId)?.id) || (visibleHeats[0]?.id || null);
   const currentHeat = visibleHeats.find((h) => h.id === activeHeatId);
-
-  const handleManualRefresh = async () => {
-    setSyncing(true);
-    try {
-      await onRefresh();
-    } finally {
-      setTimeout(() => setSyncing(false), 500);
-    }
-  };
 
   if (heats.length === 0) {
     return (
@@ -161,87 +169,65 @@ export default function ResultsDashboard({
         </div>
       )}
 
-      {/* Selector & Actions row */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-4 p-1.5 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">
-        <div className="flex items-center gap-2.5 w-full sm:w-auto">
-          <label className="text-xs font-semibold text-slate-400 font-mono uppercase tracking-wider">Viewing Results For:</label>
-          <select
+      {/* Contest picker: long contest names wrap instead of being cut off */}
+      <div className="rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">
+        <label id="results-heat-selector-label" className="block text-xs font-semibold text-slate-400 font-mono uppercase tracking-wider mb-2">Viewing Results For:</label>
+        <div ref={pickerRef} className="relative">
+          <button
             id="results-heat-selector"
-            value={activeHeatId || ""}
-            onChange={(e) => setSelectedHeatId(e.target.value || null)}
-            className={`text-xs px-3 py-2 rounded-xl border focus:outline-none focus:ring-1 focus:ring-violet-500 font-mono w-full sm:w-64 ${
+            type="button"
+            aria-haspopup="listbox"
+            aria-expanded={isPickerOpen}
+            aria-labelledby="results-heat-selector-label results-heat-selector"
+            onClick={() => setIsPickerOpen((open) => !open)}
+            className={`w-full flex items-start justify-between gap-3 text-left text-sm px-3.5 py-2.5 rounded-xl border focus:outline-none focus:ring-2 focus:ring-violet-500 ${
               isDarkMode
                 ? "bg-slate-800 border-slate-700 text-slate-100"
                 : "bg-white border-slate-200 text-slate-800 shadow-sm"
             }`}
           >
-            {visibleHeats.map((h) => (
-              <option key={h.id} value={h.id}>
-                {h.name} ({h.division})
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="flex items-center gap-3 w-full sm:w-auto justify-end">
-          <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-400">
-            <span>Style:</span>
-            <span className="font-bold text-violet-500 bg-violet-600/10 px-2 py-0.5 rounded uppercase">
-              {isRawFinals ? "Raw Score Placements" : judgingStyle === "raw" ? "Raw Average" : judgingStyle === "placement" ? "Placement Rank" : "Callback Select"}
+            <span className="min-w-0 whitespace-normal break-words leading-snug">
+              <span className="block font-bold">{currentHeat.name}</span>
+              <span className="block text-xs text-slate-400">{currentHeat.division}</span>
             </span>
-          </div>
-
-          <button
-            id="results-refresh-btn"
-            onClick={handleManualRefresh}
-            className={`p-2 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-semibold transition-all ${
-              isDarkMode
-                ? "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700"
-                : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-sm"
-            }`}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
-            Sync Scores
+            <ChevronDown className={`w-4 h-4 mt-0.5 flex-shrink-0 text-slate-400 transition-transform ${isPickerOpen ? "rotate-180" : ""}`} />
           </button>
-        </div>
-      </div>
-
-      {/* Heat Meta Details Card */}
-      <div className={`p-5 rounded-2xl border transition-all ${isDarkMode ? "bg-slate-900 border-slate-800 text-slate-100" : "bg-white border-slate-200 shadow-sm text-slate-800"}`}>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div>
-            <span className="text-[10px] font-semibold text-slate-400 font-mono uppercase tracking-wider block">Currently Auditing</span>
-            <h2 className="text-xl font-bold tracking-tight text-violet-500 mt-0.5">{currentHeat.name}</h2>
-            <p className="text-xs text-slate-400 mt-1">{currentHeat.division} • {hasSideTabs ? "Leaders & Followers" : currentHeat.role === "Mixed" ? "Couples" : `${currentHeat.role}s`} • {currentHeat.competitorBibs.length} total dancers</p>
-          </div>
-
-          <div className="flex flex-col justify-center border-t md:border-t-0 md:border-l border-slate-100 dark:border-slate-800 pt-4 md:pt-0 md:pl-6">
-            <span className="text-[10px] font-semibold text-slate-400 font-mono uppercase tracking-wider block">Judges Reporting</span>
-            <div className="flex flex-wrap gap-1.5 mt-2">
-              {judges.map((jId) => (
-                <span key={jId} className="px-2 py-0.5 bg-violet-600/10 text-violet-500 rounded font-mono font-bold text-[10px] border border-violet-500/10">
-                  {jId}
-                </span>
-              ))}
-              {judges.length === 0 && (
-                <span className="text-xs text-amber-500 font-mono animate-pulse">Waiting for first judge score card...</span>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-col justify-center border-t md:border-t-0 md:border-l border-slate-100 dark:border-slate-800 pt-4 md:pt-0 md:pl-6">
-            <span className="text-[10px] font-semibold text-slate-400 font-mono uppercase tracking-wider block">Heat Outcome Metric</span>
-            <span className="text-sm font-bold text-slate-300 mt-1">
-              {isCallbackHeat ? (
-                <span className="text-emerald-500">
-                  Callback Audits: Top {hCallbackCount}
-                  {hAlternateCount > 0 ? ` (+ ${hAlternateCount} Alt)` : ""}
-                </span>
-              ) : (
-                <span className="text-amber-500">Final Placements (Rank 1-N)</span>
-              )}
-            </span>
-          </div>
+          {isPickerOpen && (
+            <ul
+              role="listbox"
+              aria-labelledby="results-heat-selector-label"
+              className={`absolute z-30 left-0 right-0 mt-1.5 max-h-80 overflow-y-auto rounded-xl border shadow-xl py-1 ${
+                isDarkMode ? "bg-slate-800 border-slate-700" : "bg-white border-slate-200"
+              }`}
+            >
+              {visibleHeats.map((h) => {
+                const isSelected = h.id === activeHeatId;
+                return (
+                  <li key={h.id} role="option" aria-selected={isSelected}>
+                    <button
+                      type="button"
+                      id={`results-heat-option-${h.id}`}
+                      onClick={() => {
+                        setSelectedHeatId(h.id);
+                        setIsPickerOpen(false);
+                      }}
+                      className={`w-full flex items-start justify-between gap-3 text-left px-3.5 py-2.5 text-sm whitespace-normal break-words leading-snug transition-colors ${
+                        isSelected
+                          ? "bg-violet-600/15 text-violet-500"
+                          : isDarkMode ? "text-slate-100 hover:bg-slate-700" : "text-slate-800 hover:bg-slate-50"
+                      }`}
+                    >
+                      <span className="min-w-0">
+                        <span className="block font-semibold">{h.name}</span>
+                        <span className="block text-xs text-slate-400">{h.division}</span>
+                      </span>
+                      {isSelected && <Check className="w-4 h-4 mt-0.5 flex-shrink-0" />}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
       </div>
 

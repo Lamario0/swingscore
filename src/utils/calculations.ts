@@ -257,6 +257,10 @@ export function calculateHeatResults(
         };
       });
 
+      // Judges who actually handed in a score for this dancer. On a raw sheet a
+      // dancer the judge left untouched is saved at 0, the lowest score, and
+      // that counts; a judge with no score at all doesn't.
+      const judgesWhoScored = new Set(compScores.map((s) => s.judgeId));
       compScores.forEach((s) => {
         const calcPlacement = judgePlacements[s.judgeId]?.[unit.bib] || 999;
         scoresByJudge[s.judgeId] = {
@@ -271,7 +275,7 @@ export function calculateHeatResults(
       Object.keys(scoresByJudge).forEach((judgeId) => {
         if (chiefUse === "tiebreak" && judgeId === chiefJudgeName) return;
         const s = scoresByJudge[judgeId];
-        if (s.score > 0) {
+        if (s.score > 0 || (judgingStyle === "raw" && judgesWhoScored.has(judgeId))) {
           totalScore += s.score;
           scoreCount++;
         }
@@ -562,6 +566,9 @@ export function getQueuedPromotion(settings: AppSettings): Record<string, unknow
     // The Next slot is empty again: unlock it so another check-in sheet can be
     // prepared once the new Live Contest's check-in is finalized.
     nextContestConfigLocked: false,
+    // The judges confirmed for the Next Contest are now the Live Contest's.
+    scoringConfirmed: !!settings.nextScoringConfirmed,
+    nextScoringConfirmed: false,
     ...(settings.nextContestType ? { contestType: settings.nextContestType, nextContestType: null } : {}),
     ...(settings.nextDivision ? { division: settings.nextDivision, nextDivision: null } : {}),
     ...(settings.nextHeatType ? { heatType: settings.nextHeatType, nextHeatType: null } : {}),

@@ -1,6 +1,7 @@
 import express, { type Request, type Response } from "express";
 import { FieldValue } from "firebase-admin/firestore";
 import { CONTEST_ENTRY_KEYS, type AppSettings, type AppState, type Competitor, type Heat, type StaffRole } from "../src/types";
+import { applyAlternatePromotions, getAlternatePromotions } from "../src/utils/alternates";
 import { getJudgeHeatCompetitors, getJudgeRole, getQueuedPromotion } from "../src/utils/calculations";
 import { getAllContestEntries, getContestEntry, getContestRole, getDivisionLockKey, isPartneredContest, oppositeRole, validateContestEntries, withAddedEntry, withEntryPartner } from "../src/utils/partners";
 import { adminAuth, adminDb } from "./firebaseAdmin";
@@ -192,7 +193,7 @@ function assertCanDelete(state: AppState, competitor: Competitor) {
   const { currentHeatId, queuedHeatId } = state.settings;
   const runningHeat = state.heats.find((h) =>
     (h.id === currentHeatId || h.id === queuedHeatId) &&
-    [...h.competitorBibs, ...(h.unpairedBibs || []), ...(h.finalistBibs || [])].some(isDancerIn));
+    [...h.competitorBibs, ...(h.unpairedBibs || []), ...(h.finalistBibs || []), ...(h.alternateBibs || [])].some(isDancerIn));
   if (runningHeat) {
     throw new HttpError(400, `${name} is on the check-in sheet for ${runningHeat.name}. Scratch them there instead.`);
   }
@@ -206,7 +207,20 @@ function deleteCompetitor(state: AppState, competitor: Competitor) {
     if (heat.couples) heat.couples = heat.couples.filter((couple) => isNotDancer(couple.id));
     if (heat.unpairedBibs) heat.unpairedBibs = heat.unpairedBibs.filter(isNotDancer);
     if (heat.finalistBibs) heat.finalistBibs = heat.finalistBibs.filter(isNotDancer);
+    if (heat.alternateBibs) heat.alternateBibs = heat.alternateBibs.filter(isNotDancer);
   });
+}
+
+// Finalizing check-in on a contest made from a previous round's finalists:
+// each finalist who is scratched or didn't check in gives their place to the
+// next checked-in alternate on their side. Worked out from the line-up as it
+// was created, so reopening and finalizing check-in again starts afresh.
+function promoteAlternates(state: AppState, heat: Heat) {
+  if (!heat.alternateBibs?.length) return;
+  heat.lineupBeforePromotion = heat.lineupBeforePromotion || { competitorBibs: [...heat.competitorBibs], couples: [...(heat.couples || [])] };
+  const lineup = applyAlternatePromotions(heat, getAlternatePromotions(heat, state.competitors));
+  heat.competitorBibs = lineup.competitorBibs;
+  heat.couples = lineup.couples;
 }
 
 const addSampleDancers = (state: AppState, division: string) =>
@@ -522,6 +536,29 @@ export function createApp() {
     return { success: true };
   }));
 
+  // Unlocks a finalized sheet so its judge can change it, until they finalize
+  // it again. Finalizing let go of the judge's name, so it's taken back here,
+  // unless another device has picked it up meanwhile.
+  app.post("/api/judge/reopen", secured(["judge"], async (req, session) => {
+    const key = String(req.body.key || "");
+    const name = key.slice(key.indexOf(":") + 1);
+    if (!key.includes(":") || !name) throw new HttpError(400, "Missing sheet");
+    const isOwnSheet = session.judgeName === name;
+    if (!isOwnSheet && !session.roles.includes("admin")) {
+      throw new HttpError(403, "Only this sheet's judge can reopen it");
+    }
+    await withCommunitySettings(session.communityId, (settings) => {
+      if (!(settings.finalizedSheets || []).includes(key)) return;
+      const claimed = settings.claimedJudges || [];
+      if (isOwnSheet && claimed.includes(name)) {
+        throw new HttpError(409, `${name} is being used on another device, so this sheet can't be reopened here`);
+      }
+      settings.finalizedSheets = (settings.finalizedSheets || []).filter((entry) => entry !== key);
+      if (isOwnSheet) settings.claimedJudges = [...claimed, name];
+    });
+    return { success: true };
+  }));
+
   // Contest data
   app.post("/api/register", secured(["competitor"], async (req, session) => {
     const { bib, name, email, division, role } = req.body;
@@ -632,7 +669,7 @@ export function createApp() {
   }));
 
   app.post("/api/heats/create", secured(["admin"], async (req, session) => {
-    const { name, division, role, competitorBibs, couples, unpairedBibs, finalistBibs, target, heatType, contestType } = req.body;
+    const { name, division, role, competitorBibs, couples, unpairedBibs, finalistBibs, alternateBibs, sourceHeatId, target, heatType, contestType } = req.body;
     if (!name || !division || !role || !competitorBibs) {
       throw new HttpError(400, "Missing required heat fields");
     }
@@ -648,6 +685,8 @@ export function createApp() {
         couples: couples || [],
         ...(Array.isArray(unpairedBibs) && unpairedBibs.length > 0 ? { unpairedBibs } : {}),
         ...(Array.isArray(finalistBibs) ? { finalistBibs } : {}),
+        ...(Array.isArray(finalistBibs) && Array.isArray(alternateBibs) && alternateBibs.length > 0 ? { alternateBibs: alternateBibs.map(String) } : {}),
+        ...(typeof sourceHeatId === "string" && sourceHeatId ? { sourceHeatId } : {}),
         isCustom: true,
         heatType: heatType || (name.includes("Finals") ? "Finals" : name.includes("Semi-Final") ? "Semi-Final" : name.includes("Quarter Final") ? "Quarter Final" : "Prelim"),
         contestType: contestType || (name.includes("Routine") ? "Routine" : name.includes("Strictly") ? "Strictly Swing" : "Jack & Jill")
@@ -821,6 +860,7 @@ export function createApp() {
       // Check if finalizing check-in (not when a promoted contest arrives with
       // its own check-in already finalized: its sheet must stay as it is)
       const finalized = !isNewHeatActivated && req.body.checkInFinalized === true && state.settings.checkInFinalized !== true;
+      const queuedFinalized = req.body.queuedCheckInFinalized === true && state.settings.queuedCheckInFinalized !== true;
 
       state.settings = {
         ...state.settings,
@@ -843,9 +883,13 @@ export function createApp() {
       }
 
       if (finalized) {
-        // Find the active heat and set it to not custom so autoPopulateHeats can update its competitors
+        // Find the active heat and set it to not custom so autoPopulateHeats can
+        // update its competitors. A contest made from a previous round's
+        // finalists keeps its line-up instead, with alternates stepping in.
         const activeHeat = state.heats.find(h => h.id === state.settings.currentHeatId);
-        if (activeHeat) {
+        if (activeHeat?.finalistBibs) {
+          promoteAlternates(state, activeHeat);
+        } else if (activeHeat) {
           activeHeat.isCustom = false;
         }
 
@@ -862,6 +906,11 @@ export function createApp() {
         if (!state.settings.currentHeatId && state.heats.length > 0) {
           state.settings.currentHeatId = state.heats[0].id;
         }
+      }
+
+      if (queuedFinalized) {
+        const queuedHeat = state.heats.find((h) => h.id === state.settings.queuedHeatId);
+        if (queuedHeat?.finalistBibs) promoteAlternates(state, queuedHeat);
       }
 
       return state.settings;

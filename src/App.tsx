@@ -284,7 +284,7 @@ export default function App() {
   };
 
   const handleCreateHeat = async (
-    heatData: { name: string; division: string; role: "Lead" | "Follow" | "Mixed"; competitorBibs: string[]; couples?: { id: string; leadBib: string; followBib: string }[]; unpairedBibs?: string[]; finalistBibs?: string[]; heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals"; contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" },
+    heatData: { name: string; division: string; role: "Lead" | "Follow" | "Mixed"; competitorBibs: string[]; couples?: { id: string; leadBib: string; followBib: string }[]; unpairedBibs?: string[]; finalistBibs?: string[]; alternateBibs?: string[]; sourceHeatId?: string; heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals"; contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" },
     target: "live" | "next" = "live"
   ) => {
     const data = await apiRequest("/api/heats/create", { ...heatData, target });
@@ -321,6 +321,10 @@ export default function App() {
   const handleFinalizeSheet = async (key: string, name: string) => {
     await waitForPendingWrites(db);
     await apiRequest("/api/judge/finalize", { key, name });
+  };
+
+  const handleReopenSheet = async (key: string) => {
+    await apiRequest("/api/judge/reopen", { key });
   };
 
   const scoreDoc = (heatId: string, id: string) =>
@@ -720,6 +724,7 @@ export default function App() {
                   onClaimJudge={handleClaimJudge}
                   onReleaseJudge={handleReleaseJudge}
                   onFinalizeSheet={handleFinalizeSheet}
+                  onReopenSheet={handleReopenSheet}
                   myClaimedJudge={myClaimedJudge}
                 />
               )}

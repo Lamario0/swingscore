@@ -86,8 +86,13 @@ service cloud.firestore {
               && score.timestamp is number;
           }
 
+          // A finalized sheet is locked until its judge reopens it.
           function canScoreAs(judgeId) {
-            return hasRole("admin") || (hasRole("judge") && judgeId == request.auth.token.judgeName);
+            return hasRole("admin") || (
+              hasRole("judge")
+              && judgeId == request.auth.token.judgeName
+              && !((heatId + ":" + judgeId) in settings().get("finalizedSheets", []))
+            );
           }
 
           allow read: if connected() && (canReadAllScores() || isPublicHeat());

@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef, useMemo } from "react";
 import { Shield, Sparkles, RefreshCw, Trash2, PlusCircle, CheckSquare, Settings, AlertTriangle, Play, Eye, EyeOff, Lock, Unlock, Trophy, Calendar, ArrowUp, ArrowDown, Plus, ChevronDown, ChevronUp, SortAsc, Scissors, Edit, X, FileText, Award, ExternalLink } from "lucide-react";
 import { Competitor, Heat, JudgingStyle, AppSettings, ScoreRecord, CallbackValue, CompletedContestResult, ContestEntryFields } from "../types";
 import { calculateHeatResults, checkSheetQuota, formatRelativePlacements, getContestOptions, getJudgeHeatCompetitors, getQueuedPromotion, getSheetQuotas } from "../utils/calculations";
-import { buildRegisteredCouples, findRegisteredPartner, getDisplayBib, getDivisionLockKey, getEntrantSides, isActiveInHeat, isCouplesHeat, isPartneredContest, isRegisteredFor, projectCompetitorsForHeat, roleUpdateForEntry, showsBibs, validateContestEntries } from "../utils/partners";
+import { getAlternatePromotions, getOriginalLineup } from "../utils/alternates";
+import { buildRegisteredCouples, findRegisteredPartner, getDisplayBib, getDivisionLockKey, getEntrantSides, getHeatStatus, isActiveInHeat, isCouplesHeat, isPartneredContest, isRegisteredFor, projectCompetitorsForHeat, roleUpdateForEntry, showsBibs, validateContestEntries } from "../utils/partners";
 import ContestEntryInputs, { emptyContestEntries, contestEntriesFrom } from "./ContestEntryInputs";
 
 function shuffle<T>(array: T[]): T[] {
@@ -29,7 +30,7 @@ interface AdminPanelProps {
   scores: ScoreRecord[];
   settings: AppSettings;
   onUpdateSettings: (newSettings: Partial<AppSettings>) => Promise<void>;
-  onCreateHeat: (heat: { name: string; division: string; role: "Lead" | "Follow" | "Mixed"; competitorBibs: string[]; couples?: { id: string; leadBib: string; followBib: string }[]; unpairedBibs?: string[]; finalistBibs?: string[]; heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals"; contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" }, target?: "live" | "next") => Promise<void>;
+  onCreateHeat: (heat: { name: string; division: string; role: "Lead" | "Follow" | "Mixed"; competitorBibs: string[]; couples?: { id: string; leadBib: string; followBib: string }[]; unpairedBibs?: string[]; finalistBibs?: string[]; alternateBibs?: string[]; sourceHeatId?: string; heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals"; contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" }, target?: "live" | "next") => Promise<void>;
   onDeleteHeat: (heatId: string) => Promise<void>;
   onUpdateHeat: (heatId: string, updates: { name?: string; division?: string; role?: "Lead" | "Follow" | "Mixed"; competitorBibs?: string[]; couples?: any[]; isCustom?: boolean; splits?: number[]; heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals"; contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" }) => Promise<void>;
   onSimulateScores: (heatId: string) => Promise<void>;
@@ -896,14 +897,119 @@ export default function AdminPanel({
   // rest close whenever a step is reached; between steps the Admin can open
   // and close them freely.
   const isContestCreated = !!activeHeat || (isNextTab ? !!settings.nextContestConfigLocked : !!settings.contestConfigLocked);
-  const isScoringConfigured = !!activeHeat || (isNextTab ? !!settings.nextScoringConfirmed : !!settings.scoringConfirmed);
+  // A check-in sheet built by hand comes after Scoring Configurations, so it
+  // being there means that step is done. A round created from the previous
+  // round's finalists gets its sheet at once, and still needs its judges confirmed.
+  const isScoringConfirmed = isNextTab ? !!settings.nextScoringConfirmed : !!settings.scoringConfirmed;
+  const isScoringConfigured = isScoringConfirmed || (!!activeHeat && !activeHeat.finalistBibs);
   const guide: Record<"contestConfig" | "scoringConfig" | "createHeat" | "scoringSheetEditor", GuideStatus> = {
     contestConfig: isContestCreated ? "done" : "todo",
     scoringConfig: !isContestCreated ? null : isScoringConfigured ? "done" : "todo",
     createHeat: !isScoringConfigured || !isContestCreated ? null : !activeHeat ? "todo" : isSheetCheckInFinalized ? "done" : "waiting",
-    scoringSheetEditor: isNextTab || !activeHeat ? null : isAllJudgesComplete ? "done" : "todo"
+    // Nothing to do in the editor while the Floor Coordinator still has the sheet.
+    scoringSheetEditor: isNextTab || !activeHeat || !isSheetCheckInFinalized ? null : isAllJudgesComplete ? "done" : "todo"
   };
   const guideStep = `${activeHeatControlTab}|${Object.values(guide).join("|")}`;
+
+  // One line saying where the selected contest is and what it's waiting on.
+  const finalizedJudgeCount = activeHeat
+    ? expectedJudges.filter((judgeId) => settings.finalizedSheets?.includes(`${activeHeat.id}:${judgeId}`)).length
+    : 0;
+  const contestPhase: { step: string; detail: string; tone: "todo" | "waiting" | "done" } =
+    !isContestCreated ? { step: "Setup", detail: "Choose the contest in Contest Configuration.", tone: "todo" }
+    : !isScoringConfigured ? { step: "Judges", detail: "Confirm this contest's judges in Scoring Configurations, outlined in orange.", tone: "todo" }
+    : !activeHeat ? { step: "Check-in sheet", detail: "Create the check-in sheet.", tone: "todo" }
+    : !isSheetCheckInFinalized ? { step: "Check-in", detail: "Waiting for the Floor Coordinator to finalize check-in.", tone: "waiting" }
+    : isNextTab ? { step: "Ready", detail: "Goes Live when the Live Contest is completed.", tone: "done" }
+    : !isAllJudgesComplete ? { step: "Judging", detail: `Waiting for the judges to finalize their sheets (${finalizedJudgeCount} of ${expectedJudges.length} done).`, tone: "waiting" }
+    : { step: "Ready to complete", detail: "Every judge has finalized. Complete the contest below.", tone: "done" };
+
+  // The selected slot's check-in sheet once it exists: who's on it, how check-in
+  // is going and what happens next. A slot holds one sheet, so there's nothing
+  // to create here until its contest is completed or deleted.
+  const renderCheckInSheetSummary = (heat: Heat) => {
+    const lineup = getOriginalLineup(heat);
+    const dancerBibs = [...new Set(lineup.competitorBibs.flatMap((id) => id.split("_")).filter(Boolean))];
+    const alternates = heat.alternateBibs || [];
+    const promotions = getAlternatePromotions(heat, competitors);
+    const byBib = new Map(competitors.map((c) => [c.bib, c]));
+    const nameOf = (bib: string) => byBib.get(bib)?.name || `#${bib}`;
+    const statusOf = (bib: string) => {
+      const dancer = byBib.get(bib);
+      return dancer ? getHeatStatus(dancer, heat.id) : { checkedIn: false, scratched: false };
+    };
+    const presentCount = dancerBibs.filter((bib) => statusOf(bib).checkedIn && !statusOf(bib).scratched).length;
+    const sides = getEntrantSides(competitors, heat.contestType || "Jack & Jill", heat.division);
+    const altNumber = new Map<string, number>();
+    const seen = { Lead: 0, Follow: 0 };
+    alternates.forEach((bib) => {
+      const side = sides.get(bib) || byBib.get(bib)?.role || "Lead";
+      seen[side] += 1;
+      altNumber.set(bib, seen[side]);
+    });
+    const sideLabel = (bib: string) => (sides.get(bib) || byBib.get(bib)?.role) === "Follow" ? "Follower" : "Leader";
+
+    return (
+      <div id="checkin-sheet-summary" className="space-y-4">
+        <div className={`p-3 rounded-xl border text-xs font-medium ${
+          isSheetCheckInFinalized
+            ? "bg-green-500/10 border-green-500/25 text-green-600 dark:text-green-400"
+            : "bg-rose-500/10 border-rose-500/25 text-rose-600 dark:text-rose-400"
+        }`}>
+          {isSheetCheckInFinalized
+            ? "Check-in is finalized. The judges' sheets hold the checked-in dancers."
+            : "This contest's check-in sheet is with the Floor Coordinator. Waiting for them to check dancers in and finalize check-in."}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+          <div className={`p-2.5 rounded-xl border ${isDarkMode ? "border-slate-800 bg-slate-950/40" : "border-slate-200 bg-slate-50"}`}>
+            <span className="block text-[9px] font-mono uppercase tracking-wider text-slate-400">Check-in sheet</span>
+            <span className="font-bold">{heat.name}</span>
+          </div>
+          <div className={`p-2.5 rounded-xl border ${isDarkMode ? "border-slate-800 bg-slate-950/40" : "border-slate-200 bg-slate-50"}`}>
+            <span className="block text-[9px] font-mono uppercase tracking-wider text-slate-400">{heat.finalistBibs ? "Finalists checked in" : "Dancers checked in"}</span>
+            <span className="font-bold font-mono">{presentCount} / {dancerBibs.length}</span>
+          </div>
+          <div className={`p-2.5 rounded-xl border ${isDarkMode ? "border-slate-800 bg-slate-950/40" : "border-slate-200 bg-slate-50"}`}>
+            <span className="block text-[9px] font-mono uppercase tracking-wider text-slate-400">Alternates</span>
+            <span className="font-bold font-mono">{alternates.length}</span>
+          </div>
+        </div>
+        {alternates.length > 0 && (
+          <div>
+            <h4 className="text-[10px] font-bold font-mono uppercase tracking-wider text-amber-500 mb-2">Alternates on the check-in sheet</h4>
+            <ul className="space-y-1.5">
+              {alternates.map((bib) => {
+                const status = statusOf(bib);
+                const promotion = promotions.find((p) => p.alternateBib === bib);
+                return (
+                  <li key={bib} id={`summary-alternate-${bib}`} className="flex items-center justify-between gap-2 text-xs">
+                    <span className="min-w-0 truncate">
+                      <span className="font-mono text-amber-500 font-bold mr-1.5">{sideLabel(bib)} Alt {altNumber.get(bib)}</span>
+                      <span className="font-mono text-violet-500 mr-1">#{bib}</span>
+                      {nameOf(bib)}
+                    </span>
+                    <span className={`text-[10px] font-mono font-bold whitespace-nowrap ${
+                      promotion ? "text-green-500" : status.scratched ? "text-slate-400" : status.checkedIn ? "text-amber-500" : "text-slate-400"
+                    }`}>
+                      {promotion
+                        ? `In for ${promotion.replacesBib ? `#${promotion.replacesBib}` : "an open place"}`
+                        : status.scratched ? "Scratched" : status.checkedIn ? "Checked in, standing by" : "Not checked in"}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            <p className="mt-2 text-[10px] text-slate-400 leading-relaxed">
+              When check-in is finalized, each finalist who is scratched or not checked in gives their place to the next checked-in alternate on their side.
+            </p>
+          </div>
+        )}
+        <p className="text-[10px] text-slate-400 leading-relaxed">
+          A contest has one check-in sheet. To change who's on it, use the Active Contest Editor, or delete the contest and create it again.
+        </p>
+      </div>
+    );
+  };
   useEffect(() => {
     setCollapsedCards((prev) => ({
       ...prev,
@@ -1044,9 +1150,11 @@ export default function AdminPanel({
   const lastCompletedRankedFlat = lastCompletedIsMixed
     ? []
     : [...lastCompletedResults].sort((a, b) => a.rank - b.rank);
+  // Hidden once the next round has been created from these results.
   const showAdvanceCompletedCard = !!lastCompletedResult
     && lastCompletedResult.heatType !== "Finals"
-    && !settings.nextContestConfigLocked;
+    && !settings.nextContestConfigLocked
+    && !heats.some((h) => h.sourceHeatId === lastCompletedResult.heatId);
   const lastCompletedNextPhaseOptions = lastCompletedResult ? getNextPhaseOptions(lastCompletedResult.heatType) : [];
 
   // One row of the rankings preview -- shared by the still-live heat's rankings
@@ -1295,6 +1403,13 @@ export default function AdminPanel({
   // completedResults, since no contest is being completed here. Only called
   // when there's no Live Contest to protect (guarded by the caller), so this
   // never displaces an in-progress round.
+  // A round's alternates in the order they step in: each side's Alt 1, then Alt 2...
+  const getAlternatesInOrder = (rankings: { isAlternate?: boolean; alternateRank?: number; competitor: { bib: string } }[]) =>
+    rankings
+      .filter((r) => r.isAlternate)
+      .sort((a, b) => (a.alternateRank || 99) - (b.alternateRank || 99))
+      .map((r) => r.competitor.bib);
+
   const promoteQueuedToLive = async () => {
     await onUpdateSettings(getQueuedPromotion(settings) as any);
   };
@@ -1306,6 +1421,10 @@ export default function AdminPanel({
       qualifiedLeadBibs: string[];
       qualifiedFollowBibs: string[];
       qualifiedFlatBibs: string[];
+      // The round's alternates, Alt 1 first, ready to step in at check-in.
+      alternateBibs: string[];
+      // The round these finalists come from.
+      sourceHeatId: string;
       contestTypeForNext: "Jack & Jill" | "Strictly Swing" | "Routine";
       divisionForNext: string;
       // Set when the caller has just completed the Live Contest, since
@@ -1387,10 +1506,15 @@ export default function AdminPanel({
       competitorBibs: finalBibs,
       couples: finalCouples.length > 0 ? finalCouples : undefined,
       finalistBibs: [...new Set(finalBibs.flatMap((id) => id.split("_")).filter(Boolean))],
+      // Partnered couples can't be split, so only Jack & Jill carries alternates.
+      alternateBibs: isPartneredNext ? [] : opts.alternateBibs,
+      sourceHeatId: opts.sourceHeatId,
       heatType: targetHeatType,
       contestType: opts.contestTypeForNext
     }, createAsLive ? "live" : "next");
 
+    // The new round's judges still need confirming (a Finals is judged by the
+    // Finals panel), so Scoring Configurations is the next step.
     if (createAsLive) {
       await onUpdateSettings({
         contestType: opts.contestTypeForNext,
@@ -1398,6 +1522,7 @@ export default function AdminPanel({
         heatType: targetHeatType,
         judgingStyle: targetHeatType === "Finals" ? "placement" : "raw",
         contestConfigLocked: true,
+        scoringConfirmed: false,
         checkInFinalized: false,
         finalizedSheets: []
       } as any);
@@ -1408,7 +1533,8 @@ export default function AdminPanel({
         nextDivision: opts.divisionForNext,
         nextHeatType: targetHeatType,
         nextJudgingStyle: targetHeatType === "Finals" ? "placement" : "raw",
-        nextContestConfigLocked: true
+        nextContestConfigLocked: true,
+        nextScoringConfirmed: false
       } as any);
       setActiveHeatControlTab("next");
     }
@@ -1417,7 +1543,9 @@ export default function AdminPanel({
     const entryNoun = isCouplesTarget ? `${finalBibs.length} couple${finalBibs.length === 1 ? "" : "s"}` : `${finalBibs.length} competitor${finalBibs.length === 1 ? "" : "s"}`;
     const destinationNoun = createAsLive ? "made the Live Contest" : "queued as the Next Contest";
     const promotionNote = (!hasLive && hasQueued) ? " The previously queued contest is now Live." : "";
-    alert(`${opts.slotsAfterCompletion?.completedNote || ""}${targetHeatType} heat created from ${totalFinalists} finalist${totalFinalists === 1 ? "" : "s"} (${entryNoun}) and ${destinationNoun}.${promotionNote}`);
+    const alternateCount = isPartneredNext ? 0 : opts.alternateBibs.length;
+    const alternateNote = alternateCount > 0 ? ` ${alternateCount} alternate${alternateCount === 1 ? " is" : "s are"} on its check-in sheet.` : "";
+    alert(`${opts.slotsAfterCompletion?.completedNote || ""}${targetHeatType} heat created from ${totalFinalists} finalist${totalFinalists === 1 ? "" : "s"} (${entryNoun}) and ${destinationNoun}. Its check-in sheet is ready for the Floor Coordinator.${alternateNote} Next, confirm its judges in Scoring Configurations.${promotionNote}`);
     return true;
   };
 
@@ -1549,6 +1677,8 @@ export default function AdminPanel({
         qualifiedLeadBibs: liveHeatRankedLeads.filter(r => r.qualified).map(r => r.competitor.bib),
         qualifiedFollowBibs: liveHeatRankedFollows.filter(r => r.qualified).map(r => r.competitor.bib),
         qualifiedFlatBibs: liveHeatRankedFlat.filter(r => r.qualified).map(r => r.competitor.bib),
+        alternateBibs: getAlternatesInOrder([...liveHeatRankedLeads, ...liveHeatRankedFollows, ...liveHeatRankedFlat]),
+        sourceHeatId: liveHeat.id,
         contestTypeForNext: liveHeat.contestType || settings.contestType || "Jack & Jill",
         divisionForNext: liveHeat.division
       };
@@ -1586,6 +1716,8 @@ export default function AdminPanel({
         qualifiedLeadBibs: lastCompletedRankedLeads.filter(r => r.qualified).map(r => r.competitor.bib),
         qualifiedFollowBibs: lastCompletedRankedFollows.filter(r => r.qualified).map(r => r.competitor.bib),
         qualifiedFlatBibs: lastCompletedRankedFlat.filter(r => r.qualified).map(r => r.competitor.bib),
+        alternateBibs: getAlternatesInOrder([...lastCompletedRankedLeads, ...lastCompletedRankedFollows, ...lastCompletedRankedFlat]),
+        sourceHeatId: lastCompletedResult.heatId,
         contestTypeForNext: lastCompletedHeat?.contestType || settings.contestType || "Jack & Jill",
         divisionForNext: lastCompletedResult.division
       });
@@ -1918,6 +2050,18 @@ export default function AdminPanel({
               {activeHeatControlTab === "live"
                 ? `Live Mode — Active Contest: ${activeHeat?.name || "None Selected"}`
                 : `Next Mode — Queued Contest: ${activeHeat?.name || "None Prepared"}`}
+            </p>
+            <p id="contest-phase" className="mt-1.5 text-xs flex flex-wrap items-center gap-1.5">
+              <span className={`px-2 py-0.5 rounded-full font-mono font-bold text-[10px] uppercase tracking-wider border ${
+                contestPhase.tone === "todo"
+                  ? "text-amber-500 bg-amber-500/10 border-amber-500/30"
+                  : contestPhase.tone === "waiting"
+                    ? "text-rose-500 bg-rose-500/10 border-rose-500/30"
+                    : "text-green-500 bg-green-500/10 border-green-500/30"
+              }`}>
+                Step: {contestPhase.step}
+              </span>
+              <span className="text-slate-400">{contestPhase.detail}</span>
             </p>
           </div>
 
@@ -2677,7 +2821,9 @@ export default function AdminPanel({
             )}
           </div>
 
-          {!collapsedCards.createHeat && (
+          {!collapsedCards.createHeat && activeHeat && renderCheckInSheetSummary(activeHeat)}
+
+          {!collapsedCards.createHeat && !activeHeat && (
             <form onSubmit={handleCreateHeatSubmit} className="space-y-5">
               {formError && (
                 <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-500 text-xs font-medium">
@@ -3290,7 +3436,13 @@ export default function AdminPanel({
               <div className="flex items-center gap-2">
                 <Trophy className="w-5 h-5 text-amber-500" />
                 <h2 className="text-lg font-bold tracking-tight">Active Contest Editor</h2>
-              {activeHeat && (
+              {activeHeat?.finalistBibs && (
+                <span id="active-contest-finalists-badge" className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/10 text-violet-500">
+                  <span className="w-1.5 h-1.5 rounded-full bg-violet-500" />
+                  Finalists line-up
+                </span>
+              )}
+              {activeHeat && !activeHeat.finalistBibs && (
                 <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${
                   activeHeat.isCustom
                     ? "bg-amber-500/10 text-amber-500"
@@ -3343,7 +3495,7 @@ export default function AdminPanel({
               </button>
             )}
 
-            {activeHeat && activeHeat.isCustom && (
+            {activeHeat && activeHeat.isCustom && !activeHeat.finalistBibs && (
               <button
                 type="button"
                 onClick={async () => {

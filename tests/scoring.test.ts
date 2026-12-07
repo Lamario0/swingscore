@@ -78,6 +78,17 @@ test("a raw-scored Prelim still ranks by average", () => {
   assert.deepEqual(results.map((r) => [r.competitor.bib, r.rank]).slice(0, 2), [["1", 1], ["2", 2]]);
 });
 
+test("a raw Prelim counts a judge's saved 0 (an untouched \"No\") in the average", () => {
+  const prelim: Heat = { ...heat, name: "Novice Prelim", heatType: "Prelim" };
+  const prelimPanel: AppSettings = { ...settings("raw"), judgeRoles: ["Leaders", "Leaders"] };
+  // Judge B left dancer 1 untouched, so finalizing saved a 0 for them.
+  const scores = [score("Judge A", "1", 90), score("Judge B", "1", 0), score("Judge A", "2", 60), score("Judge B", "2", 60)];
+  const results = getContestOutcome(prelim, competitors, scores, prelimPanel).results;
+  const dancer1 = results.find((r) => r.competitor.bib === "1")!;
+  assert.equal(dancer1.averageScore, 45);
+  assert.deepEqual(results.map((r) => r.competitor.bib).slice(0, 2), ["2", "1"]);
+});
+
 test("in a Finals the Chief Judge counts like any judge and settles the tie", () => {
   const panel: AppSettings = { ...rawPanel, judgeNames: ["Judge A"], judgeRoles: ["Finals"] };
   const scores = [
