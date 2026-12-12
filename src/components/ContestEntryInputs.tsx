@@ -17,9 +17,9 @@ interface ContestEntryInputsProps {
 }
 
 type Role = "Lead" | "Follow";
-type FlagKey = "jjSecond" | "strictlySwing" | "strictlySecond" | "routine";
+type FlagKey = "jjSecond" | "strictlySwing" | "strictlySecond" | "routine" | "bracket" | "hiLow";
 type TextKey = "jjSecondDivision" | "strictlyPartner" | "strictlyDivision" | "strictlySecondPartner" | "strictlySecondDivision" | "routinePartner" | "routineDivision";
-type RoleKey = "jjSecondRole" | "strictlyRole" | "strictlySecondRole";
+type RoleKey = "jjSecondRole" | "strictlyRole" | "strictlySecondRole" | "bracketRole" | "hiLowRole";
 
 
 export function emptyContestEntries(): ContestEntryFields {
@@ -27,7 +27,8 @@ export function emptyContestEntries(): ContestEntryFields {
     jjSecond: false, jjSecondDivision: "", jjSecondRole: undefined,
     strictlySwing: false, strictlyPartner: "", strictlyDivision: "", strictlyRole: undefined,
     strictlySecond: false, strictlySecondPartner: "", strictlySecondDivision: "", strictlySecondRole: undefined,
-    routine: false, routinePartner: "", routineDivision: ""
+    routine: false, routinePartner: "", routineDivision: "",
+    bracket: false, bracketRole: undefined, hiLow: false, hiLowRole: undefined
   };
 }
 
@@ -48,7 +49,11 @@ export function contestEntriesFrom(c: ContestEntryFields & { role?: Role }): Con
     strictlySecondRole: c.strictlySecondRole,
     routine: !!c.routine,
     routinePartner: c.routinePartner || "",
-    routineDivision: c.routineDivision || ""
+    routineDivision: c.routineDivision || "",
+    bracket: !!c.bracket,
+    bracketRole: c.bracketRole,
+    hiLow: !!c.hiLow,
+    hiLowRole: c.hiLowRole
   };
 }
 
@@ -78,7 +83,9 @@ export default function ContestEntryInputs({ value, onChange, isDarkMode, mainDi
     note: string;
     contest: "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament";
     partner: TextKey | null;
-    division: TextKey;
+    // Null for a contest with a single division, given in `fixedDivision`.
+    division: TextKey | null;
+    fixedDivision?: string;
     role: RoleKey | null;
     divisions: string[];
     // A division this entry can't repeat (the contest's other entry).
@@ -138,13 +145,39 @@ export default function ContestEntryInputs({ value, onChange, isDarkMode, mainDi
       role: null,
       divisions: ROUTINE_DIVISIONS,
       defaultRole: mainRole
+    },
+    {
+      flag: "bracket",
+      title: "Bracket Tournament",
+      note: "(partners drawn at random)",
+      contest: "Tournament",
+      partner: null,
+      division: null,
+      fixedDivision: "Bracket Tournament",
+      role: "bracketRole",
+      divisions: [],
+      defaultRole: mainRole
+    },
+    {
+      flag: "hiLow",
+      title: "Hi-Low",
+      note: "(partners drawn at random, High with Low)",
+      contest: "Tournament",
+      partner: null,
+      division: null,
+      fixedDivision: "Hi-Low",
+      role: "hiLowRole",
+      divisions: [],
+      defaultRole: mainRole
     }
   ];
 
   return (
     <div className="space-y-3">
-      {blocks.map(({ flag, title, note, contest, partner, division, role, divisions, takenDivision, defaultRole, fixedRole, nested }) => {
+      {blocks.map(({ flag, title, note, contest, partner, division, fixedDivision, role, divisions, takenDivision, defaultRole, fixedRole, nested }) => {
         const enabled = !!value[flag];
+        // A single-division contest closes as a whole once its check-in sheet exists.
+        const isClosed = !!fixedDivision && lockedDivisions.includes(getDivisionLockKey(contest, fixedDivision)) && !initialValue?.[flag];
         return (
           <div
             key={flag}
@@ -154,6 +187,7 @@ export default function ContestEntryInputs({ value, onChange, isDarkMode, mainDi
               <input
                 type="checkbox"
                 checked={enabled}
+                disabled={isClosed && !enabled}
                 onChange={(e) => onChange({
                   ...value,
                   [flag]: e.target.checked,
@@ -164,7 +198,7 @@ export default function ContestEntryInputs({ value, onChange, isDarkMode, mainDi
                 className="w-4 h-4 accent-violet-600 cursor-pointer"
               />
               {title}
-              <span className="text-[10px] font-normal text-slate-400">{note}</span>
+              <span className="text-[10px] font-normal text-slate-400">{isClosed ? "(closed)" : note}</span>
             </label>
 
             {enabled && (
@@ -181,7 +215,7 @@ export default function ContestEntryInputs({ value, onChange, isDarkMode, mainDi
                     />
                   </div>
                 )}
-                <div className={partner ? "" : "sm:col-span-2"}>
+                {division && <div className={partner ? "" : "sm:col-span-2"}>
                   <label className="block text-[10px] font-medium text-slate-400 mb-1">Division</label>
                   <select
                     value={value[division] || ""}
@@ -199,7 +233,7 @@ export default function ContestEntryInputs({ value, onChange, isDarkMode, mainDi
                       );
                     })}
                   </select>
-                </div>
+                </div>}
                 {role && fixedRole && (
                   <div className="sm:col-span-2">
                     <label className="block text-[10px] font-medium text-slate-400 mb-1">Role in this division</label>

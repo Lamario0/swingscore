@@ -45,6 +45,12 @@ export interface Competitor {
   routine?: boolean;
   routinePartner?: string;
   routineDivision?: string;
+  // Tournament entries, each with its own role and no partner: couples are
+  // drawn at random. A dancer can enter both.
+  bracket?: boolean;
+  bracketRole?: "Lead" | "Follow";
+  hiLow?: boolean;
+  hiLowRole?: "Lead" | "Follow";
 }
 
 // Every contest entry beyond the main Jack & Jill division/role.
@@ -52,7 +58,8 @@ export const CONTEST_ENTRY_KEYS = [
   "jjSecond", "jjSecondDivision", "jjSecondRole",
   "strictlySwing", "strictlyPartner", "strictlyDivision", "strictlyRole",
   "strictlySecond", "strictlySecondPartner", "strictlySecondDivision", "strictlySecondRole",
-  "routine", "routinePartner", "routineDivision"
+  "routine", "routinePartner", "routineDivision",
+  "bracket", "bracketRole", "hiLow", "hiLowRole"
 ] as const;
 
 export type ContestEntryFields = Pick<Competitor, (typeof CONTEST_ENTRY_KEYS)[number]>;

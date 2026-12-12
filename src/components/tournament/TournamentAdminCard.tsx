@@ -3,6 +3,7 @@ import { Shuffle, Swords } from "lucide-react";
 import type { Competitor, Heat } from "../../types";
 import { apiRequest } from "../../utils/api";
 import { getCoupleName, isBracketHeat } from "../../utils/tournament";
+import { isActiveInHeat } from "../../utils/partners";
 import BracketView from "./BracketView";
 
 interface Props {
@@ -21,7 +22,11 @@ export default function TournamentAdminCard({ heat, competitors, isFinalized, ha
   const [error, setError] = useState("");
   const [notes, setNotes] = useState<string[]>([]);
   const isBracket = isBracketHeat(heat);
-  const entries = heat.tournamentEntries || [];
+  // Only checked-in dancers are drawn.
+  const entries = (heat.tournamentEntries || []).filter((e) => {
+    const dancer = competitors.find((c) => c.bib === e.bib);
+    return !!dancer && isActiveInHeat(dancer, heat.id);
+  });
   const couples = heat.couples || [];
   const repeats = new Set(heat.repeatCoupleIds || []);
 

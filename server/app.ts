@@ -4,6 +4,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { CONTEST_ENTRY_KEYS, type AppSettings, type AppState, type Competitor, type Heat, type StaffRole } from "../src/types";
 import { applyAlternatePromotions, getAlternatePromotions } from "../src/utils/alternates";
 import { getJudgeHeatCompetitors, getJudgeRole, getQueuedPromotion } from "../src/utils/calculations";
+import { isActiveInHeat } from "../src/utils/partners";
 import { getAllContestEntries, getContestEntry, getContestRole, getDivisionLockKey, isPartneredContest, oppositeRole, validateContestEntries, withAddedEntry, withEntryPartner } from "../src/utils/partners";
 import { adminAuth, adminDb } from "./firebaseAdmin";
 import { drawBracket, drawHiLow, getBracketRosterProblem, getHiLowRosterProblem, getHiLowTier, isBracketHeat, isHiLowHeat, isTournament, setBracketWinner } from "../src/utils/tournament";
@@ -47,6 +48,8 @@ function applyContestEntryFields(target: Competitor, source: any) {
     delete target.routinePartner;
     delete target.routineDivision;
   }
+  if (!target.bracket) delete target.bracketRole;
+  if (!target.hiLow) delete target.hiLowRole;
 }
 
 // Settings fields each role may change through /api/settings. Admin may change
@@ -275,13 +278,15 @@ function promoteAlternates(state: AppState, heat: Heat) {
 
 // A Finals moving into the Live Contest is judged by the Finals panel: every
 // judge with a scoring role (the Chief Judge too) switches to "Finals". Judges
-// with no role stay off it.
-function moveLiveJudgesToFinals(settings: AppSettings, previous: { heatType?: string; currentHeatId?: string | null }, heats: Heat[]) {
+// with no role stay off it. Tournaments are judged as couples in every round,
+// so every Tournament round goes to the Finals panel too.
+function moveLiveJudgesToFinals(settings: AppSettings, previous: { heatType?: string; contestType?: string; currentHeatId?: string | null }, heats: Heat[]) {
   const liveHeat = heats.find((h) => h.id === settings.currentHeatId);
-  const isLiveFinals = liveHeat ? liveHeat.heatType === "Finals" : settings.heatType === "Finals";
+  const usesFinalsPanel = (heatType?: string, contestType?: string) => heatType === "Finals" || contestType === "Tournament";
+  const isLiveFinals = liveHeat ? usesFinalsPanel(liveHeat.heatType, liveHeat.contestType) : usesFinalsPanel(settings.heatType, settings.contestType);
   // Already the Live Finals: either the same contest, or its check-in sheet
   // being created for it now. The Admin's choices since then stand.
-  const wasLiveFinals = previous.heatType === "Finals" &&
+  const wasLiveFinals = usesFinalsPanel(previous.heatType, previous.contestType) &&
     (!previous.currentHeatId || previous.currentHeatId === settings.currentHeatId);
   if (!isLiveFinals || wasLiveFinals) return;
   if (settings.judgeRoles) {
@@ -699,6 +704,13 @@ export function createApp() {
       const found = state.competitors.find((c) => c.bib === bib);
       if (!found) throw new HttpError(404, "Competitor not found");
 
+      // A Tournament's draw is made from the dancers checked in, so a change
+      // clears it; once the sheet is finalized the draw stands.
+      const tournamentHeat = state.heats.find((h) => h.id === heatId && isTournament(h.contestType) && !h.sourceHeatId);
+      if (tournamentHeat?.tournamentEntries?.some((e) => e.bib === bib)) {
+        if (isSheetFinalized(state, tournamentHeat)) throw new HttpError(409, "This check-in sheet is finalized. Reopen it to change who's in.");
+        clearDraw(tournamentHeat);
+      }
       if (heatId) setHeatStatus(found, heatId, { checkedIn, scratched });
       if (registryPoints !== undefined) found.registryPoints = Number(registryPoints);
       return found;
@@ -762,7 +774,7 @@ export function createApp() {
   }));
 
   app.post("/api/heats/create", secured(["admin"], async (req, session) => {
-    const { name, division, role, competitorBibs, couples, unpairedBibs, finalistBibs, alternateBibs, sourceHeatId, target, heatType, contestType } = req.body;
+    const { name, division, role, competitorBibs, couples, unpairedBibs, finalistBibs, alternateBibs, sourceHeatId, target, heatType, contestType, tournamentEntries } = req.body;
     if (!name || !division || !role || !competitorBibs) {
       throw new HttpError(400, "Missing required heat fields");
     }
@@ -788,11 +800,22 @@ export function createApp() {
       if (isHiLowHeat(newHeat)) {
         newHeat.hiLowLevels = { high: state.settings.hiLowHighLevels || [], low: state.settings.hiLowLowLevels || [] };
       }
-      // A Tournament's sheet starts empty unless it's a final carrying couples forward.
+      // A Tournament's sheet lists the registered dancers the Admin chose, each
+      // on their side and, for a Hi-Low, a tier (from their level, or where the
+      // Admin placed a dancer whose level is in neither group). A final carries
+      // its prelim's couples instead.
       if (isTournament(newHeat.contestType) && !newHeat.sourceHeatId) {
         newHeat.competitorBibs = [];
         newHeat.couples = [];
-        newHeat.tournamentEntries = [];
+        newHeat.tournamentEntries = (Array.isArray(tournamentEntries) ? tournamentEntries : []).map((e: any) => {
+          const dancer = state.competitors.find((c) => c.bib === e?.bib);
+          if (!dancer) throw new HttpError(400, `There's no dancer with bib ${e?.bib}`);
+          if (e.role !== "Lead" && e.role !== "Follow") throw new HttpError(400, `Choose Leader or Follower for ${dancer.name}`);
+          if (!isHiLowHeat(newHeat)) return { bib: dancer.bib, role: e.role };
+          const tier = getHiLowTier(newHeat.hiLowLevels, dancer.division) || (e.tier === "High" || e.tier === "Low" ? e.tier : null);
+          if (!tier) throw new HttpError(400, `Place ${dancer.name} as High or Low: ${dancer.division} is in neither group`);
+          return { bib: dancer.bib, role: e.role, tier };
+        });
       }
       state.heats.push(newHeat);
       if (target !== "next") {
@@ -867,6 +890,11 @@ export function createApp() {
   };
   const isSheetFinalized = (state: AppState, heat: Heat) =>
     heat.id === state.settings.queuedHeatId ? !!state.settings.queuedCheckInFinalized : heat.id === state.settings.currentHeatId && !!state.settings.checkInFinalized;
+  // Only dancers checked in (and not scratched) are drawn.
+  const activeEntries = (state: AppState, heat: Heat) => (heat.tournamentEntries || []).filter((e) => {
+    const dancer = state.competitors.find((c) => c.bib === e.bib);
+    return !!dancer && isActiveInHeat(dancer, heat.id);
+  });
   const clearDraw = (heat: Heat) => {
     heat.couples = [];
     heat.competitorBibs = [];
@@ -893,6 +921,9 @@ export function createApp() {
         }
         entries.push({ bib, role, ...(tier ? { tier } : {}) });
         setHeatStatus(dancer, heat.id, { checkedIn: true, scratched: false });
+        // Added on the sheet means entered, on the side chosen there.
+        if (isHiLowHeat(heat)) Object.assign(dancer, { hiLow: true, hiLowRole: role });
+        else Object.assign(dancer, { bracket: true, bracketRole: role });
       } else {
         setHeatStatus(dancer, heat.id, { checkedIn: false, scratched: false });
       }
@@ -909,7 +940,7 @@ export function createApp() {
     const { heatId } = req.body;
     const result = await withCommunityState(session.communityId, (state) => {
       const heat = findTournamentHeat(state, heatId);
-      const entries = heat.tournamentEntries || [];
+      const entries = activeEntries(state, heat);
       if (heat.sourceHeatId) throw new HttpError(400, "A final keeps the couples from its prelim");
       if (isBracketHeat(heat)) {
         if (isSheetFinalized(state, heat)) throw new HttpError(409, "This check-in sheet is finalized. Reopen it to draw again.");
@@ -1033,7 +1064,7 @@ export function createApp() {
 
       // The Next Contest moves up, as it does when a contest is completed.
       if (settings.currentHeatId === heatId) {
-        const previousLive = { heatType: settings.heatType, currentHeatId: settings.currentHeatId };
+        const previousLive = { heatType: settings.heatType, contestType: settings.contestType, currentHeatId: settings.currentHeatId };
         Object.assign(settings, settings.queuedHeatId || settings.nextPendingLineup ? getQueuedPromotion(settings) : {
           currentHeatId: null,
           checkInFinalized: false,
@@ -1066,13 +1097,13 @@ export function createApp() {
       // its own check-in already finalized: its sheet must stay as it is)
       const finalized = !isNewHeatActivated && req.body.checkInFinalized === true && state.settings.checkInFinalized !== true;
       const queuedFinalized = req.body.queuedCheckInFinalized === true && state.settings.queuedCheckInFinalized !== true;
-      const previousLive = { heatType: state.settings.heatType, currentHeatId: state.settings.currentHeatId };
+      const previousLive = { heatType: state.settings.heatType, contestType: state.settings.contestType, currentHeatId: state.settings.currentHeatId };
       // A Tournament sheet is finalized only once it can be danced.
       const finalizingIds = [finalized && state.settings.currentHeatId, queuedFinalized && state.settings.queuedHeatId];
       finalizingIds.forEach((id) => {
         const heat = id ? state.heats.find((h) => h.id === id) : undefined;
         if (!heat || !isTournament(heat.contestType) || heat.sourceHeatId) return;
-        const entries = heat.tournamentEntries || [];
+        const entries = activeEntries(state, heat);
         const problem = isBracketHeat(heat) ? getBracketRosterProblem(entries) : getHiLowRosterProblem(entries);
         if (problem) throw new HttpError(400, problem);
         if (isBracketHeat(heat) && !heat.bracket) throw new HttpError(400, "Draw the couples and bracket before finalizing");

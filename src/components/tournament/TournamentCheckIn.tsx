@@ -3,7 +3,7 @@ import { Search, Trash2, Shuffle, Lock, Unlock, UserPlus } from "lucide-react";
 import type { Competitor, Heat } from "../../types";
 import { apiRequest } from "../../utils/api";
 import { getBracketRosterProblem, getCoupleName, getHiLowRosterProblem, getHiLowTier, isBracketHeat } from "../../utils/tournament";
-import { getHeatStatus } from "../../utils/partners";
+import { getHeatStatus, isActiveInHeat } from "../../utils/partners";
 import BracketView from "./BracketView";
 
 interface Props {
@@ -28,8 +28,11 @@ export default function TournamentCheckIn({ heat, competitors, isFinalized, onSe
 
   const isBracket = isBracketHeat(heat);
   const isFinal = !!heat.sourceHeatId;
-  const entries = heat.tournamentEntries || [];
+  const allEntries = heat.tournamentEntries || [];
   const byBib = new Map(competitors.map((c) => [c.bib, c]));
+  const isIn = (bib: string) => isActiveInHeat(byBib.get(bib) || {}, heat.id);
+  // Only checked-in dancers are drawn.
+  const entries = allEntries.filter((e) => isIn(e.bib));
   const problem = isBracket ? getBracketRosterProblem(entries) : getHiLowRosterProblem(entries);
   const needsDraw = isBracket && !heat.bracket;
   const canFinalize = isFinal || (!problem && !needsDraw);
@@ -57,14 +60,15 @@ export default function TournamentCheckIn({ heat, competitors, isFinalized, onSe
   );
 
   const matches = search.trim()
-    ? competitors.filter((c) => !entries.some((e) => e.bib === c.bib) && (normalize(c.name).includes(normalize(search)) || c.bib === search.trim())).slice(0, 8)
+    ? competitors.filter((c) => !allEntries.some((e) => e.bib === c.bib) && (normalize(c.name).includes(normalize(search)) || c.bib === search.trim())).slice(0, 8)
     : [];
 
   const sideList = (role: "Lead" | "Follow", title: string) => {
-    const list = entries.filter((e) => e.role === role);
+    const list = allEntries.filter((e) => e.role === role);
+    const inCount = list.filter((e) => isIn(e.bib)).length;
     return (
       <div>
-        <h4 className={`text-xs font-bold uppercase tracking-wider mb-2 ${role === "Lead" ? "text-sky-500" : "text-pink-500"}`}>{title} ({list.length})</h4>
+        <h4 className={`text-xs font-bold uppercase tracking-wider mb-2 ${role === "Lead" ? "text-sky-500" : "text-pink-500"}`}>{title} ({inCount} in{inCount < list.length ? ` of ${list.length}` : ""})</h4>
         {list.length === 0 && <p className="text-xs text-slate-400 italic">None added yet.</p>}
         <ul className="space-y-1.5">
           {list.map((e) => {
@@ -74,6 +78,15 @@ export default function TournamentCheckIn({ heat, competitors, isFinalized, onSe
                 <span className="font-mono font-bold text-violet-500 text-xs">#{e.bib}</span>
                 <span className="text-sm flex-1 min-w-0 truncate">{c?.name || "Unknown dancer"}</span>
                 {tierBadge(e.tier)}
+                <button
+                  type="button"
+                  id={`tournament-checkin-${e.bib}`}
+                  disabled={isFinalized || busy === `in-${e.bib}`}
+                  onClick={() => run(`in-${e.bib}`, () => onCheckInToggle(e.bib, heat.id, !isIn(e.bib)))}
+                  className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold ${isIn(e.bib) ? "bg-emerald-600 border-emerald-600 text-white" : "border-slate-400/40 text-slate-400"}`}
+                >
+                  {isIn(e.bib) ? "✓ In" : "Check in"}
+                </button>
                 {!isFinalized && (
                   <button type="button" aria-label={`Remove ${c?.name || e.bib}`} disabled={busy === `remove-${e.bib}`} onClick={() => removeDancer(e.bib)} className="p-2 rounded-lg text-slate-400 hover:text-rose-500">
                     <Trash2 className="w-4 h-4" />
@@ -126,8 +139,8 @@ export default function TournamentCheckIn({ heat, competitors, isFinalized, onSe
               {isFinal
                 ? "These couples come from the prelim. Check each partner in, then finalize."
                 : isBracket
-                  ? "Add the dancers here, draw the couples and the bracket, then finalize."
-                  : "Add the dancers here, then finalize. The Admin draws the High/Low couples."}
+                  ? "Check in the registered dancers (or add others), draw the couples and the bracket, then finalize."
+                  : "Check in the registered dancers (or add others), then finalize. The Admin draws the High/Low couples."}
             </p>
           </div>
           <button

@@ -192,7 +192,8 @@ export default function JudgePortal({
     : "No Role Assigned";
 
   const activeHeat = heats.find((h) => h.id === activeHeatId);
-  const isHeatFinals = activeHeat ? (activeHeat.heatType === "Finals" || activeHeat.name.includes("Finals")) : false;
+  // Tournaments are judged as couples in every round, by the Finals panel.
+  const isHeatFinals = activeHeat ? (activeHeat.heatType === "Finals" || activeHeat.name.includes("Finals") || activeHeat.contestType === "Tournament") : false;
   // Routines show their running order where other sheets show a bib.
   const showBibs = showsBibs(activeHeat?.contestType);
 

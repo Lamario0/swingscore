@@ -7,7 +7,7 @@ import { buildRegisteredCouples, isFixedCouplesContest, findRegisteredPartner, g
 import ContestEntryInputs, { emptyContestEntries, contestEntriesFrom } from "./ContestEntryInputs";
 import HiLowLevelPicker from "./tournament/HiLowLevelPicker";
 import TournamentAdminCard from "./tournament/TournamentAdminCard";
-import { TOURNAMENT_DIVISIONS, getContestName, getBracketPlacements, getCoupleName, isBracketComplete, isBracketHeat } from "../utils/tournament";
+import { TOURNAMENT_DIVISIONS, getContestName, getHiLowTier, getBracketPlacements, getCoupleName, isBracketComplete, isBracketHeat } from "../utils/tournament";
 
 function shuffle<T>(array: T[]): T[] {
   const copy = [...array];
@@ -33,7 +33,7 @@ interface AdminPanelProps {
   scores: ScoreRecord[];
   settings: AppSettings;
   onUpdateSettings: (newSettings: Partial<AppSettings>) => Promise<void>;
-  onCreateHeat: (heat: { name: string; division: string; role: "Lead" | "Follow" | "Mixed"; competitorBibs: string[]; couples?: { id: string; leadBib: string; followBib: string }[]; unpairedBibs?: string[]; finalistBibs?: string[]; alternateBibs?: string[]; sourceHeatId?: string; heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals"; contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament" }, target?: "live" | "next") => Promise<void>;
+  onCreateHeat: (heat: { name: string; division: string; role: "Lead" | "Follow" | "Mixed"; competitorBibs: string[]; couples?: { id: string; leadBib: string; followBib: string }[]; unpairedBibs?: string[]; finalistBibs?: string[]; alternateBibs?: string[]; sourceHeatId?: string; heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals"; contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament"; tournamentEntries?: { bib: string; role: "Lead" | "Follow"; tier?: "High" | "Low" }[] }, target?: "live" | "next") => Promise<void>;
   onDeleteHeat: (heatId: string) => Promise<void>;
   onUpdateHeat: (heatId: string, updates: { name?: string; division?: string; role?: "Lead" | "Follow" | "Mixed"; competitorBibs?: string[]; couples?: any[]; isCustom?: boolean; splits?: number[]; heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals"; contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament" }) => Promise<void>;
   onSimulateScores: (heatId: string) => Promise<void>;
@@ -733,7 +733,8 @@ export default function AdminPanel({
 
     const isRoleExpected = (role: string) => {
       if (role === "None") return false;
-      const isHeatFinals = heat.heatType === "Finals";
+      // Tournaments are judged as couples in every round, by the Finals panel.
+      const isHeatFinals = heat.heatType === "Finals" || heat.contestType === "Tournament";
       if (isHeatFinals) {
         return role === "Finals" || role === "Both";
       } else {
@@ -1317,6 +1318,21 @@ export default function AdminPanel({
   const builderFinalistBibs = activeHeat?.finalistBibs;
   const isInBuilderPool = (c: Competitor) => !builderFinalistBibs || builderFinalistBibs.includes(c.bib);
   const getFormSide = (c: Competitor) => formEntrantSides.get(c.bib) || c.role;
+  // Hi-Low: each dancer's tier comes from their level, unless the admin placed
+  // a dancer whose level is in neither group.
+  const isHiLowForm = contestType === "Tournament" && division === "Hi-Low";
+  const formHiLowLevels = { high: settings.hiLowHighLevels || [], low: settings.hiLowLowLevels || [] };
+  const [tierOverrides, setTierOverrides] = useState<Record<string, "High" | "Low">>({});
+  const getFormTier = (c: Competitor) => getHiLowTier(formHiLowLevels, c.division) || tierOverrides[c.bib] || null;
+  const placeOffLevel = (bib: string, tier: "High" | "Low" | null) => {
+    setTierOverrides((prev) => {
+      const next = { ...prev };
+      if (tier) next[bib] = tier;
+      else delete next[bib];
+      return next;
+    });
+    setSelectedBibs((prev) => tier ? [...new Set([...prev, bib])] : prev.filter((b) => b !== bib));
+  };
 
   // Auto-sync the Create Heat Sheet division and pre-populate selected dancers matching the division from registration
   const builderPoolKey = `${contestType}:${division}:${builderFinalistBibs ? builderFinalistBibs.join(",") : "all"}`;
@@ -1328,7 +1344,8 @@ export default function AdminPanel({
       const matching = competitors.filter((c) => {
         const matchesDiv = isRegisteredFor(c, contestType, division);
         const matchesRole = newHeatRole === "Mixed" || contestType === "Routine" || getFormSide(c) === newHeatRole;
-        return matchesDiv && matchesRole && isInBuilderPool(c);
+        const hasTier = !isHiLowForm || !!getHiLowTier(formHiLowLevels, c.division);
+        return matchesDiv && matchesRole && hasTier && isInBuilderPool(c);
       });
       setSelectedBibs(matching.map((c) => c.bib));
       lastPopulatedDivRef.current = builderPoolKey;
@@ -1920,7 +1937,7 @@ export default function AdminPanel({
 
     // A Tournament's sheet starts empty: the Floor Coordinators add its dancers.
     const isTournamentSheet = contestType === "Tournament";
-    if (selectedBibs.length === 0 && !isTournamentSheet) {
+    if (selectedBibs.length === 0) {
       setFormError("Please select at least one competitor to assign to this heat.");
       return;
     }
@@ -1973,6 +1990,14 @@ export default function AdminPanel({
         division: division,
         role: sheetCouples || isTournamentSheet ? "Mixed" : newHeatRole,
         competitorBibs: isTournamentSheet ? [] : sheetBibs,
+        ...(isTournamentSheet ? {
+          tournamentEntries: selectedBibs.flatMap((bib) => {
+            const c = competitors.find((x) => x.bib === bib);
+            if (!c) return [];
+            const tier = isHiLowForm ? getFormTier(c) : null;
+            return [{ bib, role: getFormSide(c), ...(tier ? { tier } : {}) }];
+          })
+        } : {}),
         couples: sheetCouples,
         unpairedBibs: sheetUnpaired,
         heatType: heatType,
@@ -1983,12 +2008,12 @@ export default function AdminPanel({
       // registration for it (regardless of contest phase) so the roster can't shift underneath it.
       const alreadyLocked = settings.lockedDivisions || [];
       const lockKey = getDivisionLockKey(contestType, division);
-      if (!isTournamentSheet && !alreadyLocked.includes(lockKey)) {
+      if (!alreadyLocked.includes(lockKey)) {
         await onUpdateSettings({ lockedDivisions: [...alreadyLocked, lockKey] });
       }
 
       setFormSuccess(isTournamentSheet
-        ? `Check-in sheet "${newHeatName}" created. The Floor Coordinators can now add dancers to it.`
+        ? `Check-in sheet "${newHeatName}" created with ${selectedBibs.length} dancers. Registration for the ${division} is now closed.`
         : `Heat "${newHeatName}" created successfully with ${selectedBibs.length} dancers! Registration for ${division} ${contestType} is now closed.`);
       setNewHeatName("");
       setSelectedBibs([]);
@@ -3013,12 +3038,6 @@ export default function AdminPanel({
 
 
 
-              {contestType === "Tournament" ? (
-                <p id="tournament-sheet-note" className="text-[11px] text-slate-400 border-t border-slate-100 dark:border-slate-800 pt-4 leading-relaxed">
-                  This check-in sheet starts empty. The Floor Coordinators add dancers from registration, at any level, as Leaders or Followers.
-                  {division === "Bracket Tournament" ? " They then draw the couples and the bracket." : " Once they finalize it, you draw the High/Low couples here."}
-                </p>
-              ) : (<>
               {/* Competitor Selection Block */}
               <div className="border-t border-slate-100 dark:border-slate-800 pt-4">
                 <div className="flex items-center justify-between gap-4 mb-3">
@@ -3027,7 +3046,9 @@ export default function AdminPanel({
                     <p className="text-[10px] text-slate-400">
                       {builderFinalistBibs
                         ? `Finalists from the previous round only (${builderFinalistBibs.length}); dancers who were cut aren't listed.`
-                        : `Pulling names registered for ${division} ${contestType}${contestType === "Routine" ? "" : ` (${newHeatRole})`}`}
+                        : contestType === "Tournament"
+                          ? `Pulling names registered for the ${division}${isHiLowForm ? ". Dancers at a level that's neither High nor Low are left out unless you place them." : ""}`
+                          : `Pulling names registered for ${division} ${contestType}${contestType === "Routine" ? "" : ` (${newHeatRole})`}`}
                     </p>
                   </div>
                   <button
@@ -3056,6 +3077,26 @@ export default function AdminPanel({
                         <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
                           {columnDancers.map((c) => {
                             const isSelected = selectedBibs.includes(c.bib);
+                            const tier = isHiLowForm ? getFormTier(c) : null;
+                            // The admin can place a dancer whose level is in neither group.
+                            if (isHiLowForm && !getHiLowTier(formHiLowLevels, c.division)) {
+                              return (
+                                <div key={c.bib} id={`hilow-override-${c.bib}`} className={`w-full p-2.5 rounded-xl border text-xs flex flex-wrap items-center gap-2 ${isSelected ? "bg-violet-600/15 border-violet-500" : "border-slate-400/30"}`}>
+                                  <span className="font-mono bg-violet-600/10 text-violet-500 px-1.5 py-0.5 rounded text-[10px] font-bold">#{c.bib}</span>
+                                  <span className="truncate flex-1 min-w-0">{c.name} <span className="text-[10px] text-slate-400">· {c.division}, not High or Low</span></span>
+                                  {(["High", "Low"] as const).map((t) => (
+                                    <button
+                                      key={t}
+                                      type="button"
+                                      onClick={() => placeOffLevel(c.bib, tier === t ? null : t)}
+                                      className={`px-2 py-1 rounded-lg border text-[10px] font-bold ${tier === t ? (t === "High" ? "bg-amber-500 border-amber-500 text-white" : "bg-sky-500 border-sky-500 text-white") : "border-slate-400/40 text-slate-400"}`}
+                                    >
+                                      {tier === t ? `✓ ${t}` : `Place as ${t}`}
+                                    </button>
+                                  ))}
+                                </div>
+                              );
+                            }
                             return (
                               <button
                                 key={c.bib}
@@ -3070,6 +3111,7 @@ export default function AdminPanel({
                                 <div className="flex items-center gap-2">
                                   {showsBibs(contestType) && <span className="font-mono bg-violet-600/10 text-violet-500 px-1.5 py-0.5 rounded text-[10px] font-bold">#{c.bib}</span>}
                                   <span className="truncate">{c.name}</span>
+                                  {tier && <span className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-bold ${tier === "High" ? "text-amber-500 bg-amber-500/10" : "text-sky-500 bg-sky-500/10"}`}>{tier}</span>}
                                   {isPartneredContest(contestType) && (() => {
                                     const partner = findRegisteredPartner(c, competitors, contestType, division);
                                     return partner
@@ -3091,8 +3133,13 @@ export default function AdminPanel({
                     );
                   })}
                 </div>
+                {contestType === "Tournament" && (
+                  <p id="tournament-sheet-note" className="text-[11px] text-slate-400 mt-3 leading-relaxed">
+                    The Floor Coordinators check these dancers in, and can add anyone else from registration.
+                    {division === "Bracket Tournament" ? " They then draw the couples and the bracket." : " Once they finalize the sheet, you draw the High/Low couples here."}
+                  </p>
+                )}
               </div>
-              </>)}
 
               {activeHeatControlTab === "next" && nextCheckInBlocker && (
                 <p className="text-[11px] text-amber-500 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">

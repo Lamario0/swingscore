@@ -284,7 +284,7 @@ export default function App() {
   };
 
   const handleCreateHeat = async (
-    heatData: { name: string; division: string; role: "Lead" | "Follow" | "Mixed"; competitorBibs: string[]; couples?: { id: string; leadBib: string; followBib: string }[]; unpairedBibs?: string[]; finalistBibs?: string[]; alternateBibs?: string[]; sourceHeatId?: string; heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals"; contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament" },
+    heatData: { name: string; division: string; role: "Lead" | "Follow" | "Mixed"; competitorBibs: string[]; couples?: { id: string; leadBib: string; followBib: string }[]; unpairedBibs?: string[]; finalistBibs?: string[]; alternateBibs?: string[]; sourceHeatId?: string; heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals"; contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament"; tournamentEntries?: { bib: string; role: "Lead" | "Follow"; tier?: "High" | "Low" }[] },
     target: "live" | "next" = "live"
   ) => {
     const data = await apiRequest("/api/heats/create", { ...heatData, target });

@@ -1870,3 +1870,57 @@ test("a Hi-Low: tiers from registered levels, the Admin draws once the sheet is 
   });
   assert.equal((await admin.call("/api/tournament/draw", { heatId: heat.id })).status, 409);
 });
+
+test("every Tournament round is judged by the Finals panel", async () => {
+  const community = await createCommunity("Tournament Judges Test");
+  const admin = await staff(community, "admin");
+  await admin.ok("/api/settings", { judgeNames: ["Judge A", "Judge B", "Judge C"], judgeRoles: ["Leaders", "Followers", "None"], chiefJudgeRole: "Both" });
+  const { heat } = await admin.ok("/api/heats/create", {
+    name: "Hi-Low - Prelim", division: "Hi-Low", role: "Mixed", competitorBibs: [], heatType: "Prelim", contestType: "Tournament"
+  });
+  const { settings } = await admin.ok("/api/settings", { currentHeatId: heat.id, contestType: "Tournament", division: "Hi-Low", heatType: "Prelim" });
+  assert.deepEqual(settings.judgeRoles, ["Finals", "Finals", "None"]);
+  assert.equal(settings.chiefJudgeRole, "Finals");
+});
+
+test("a Tournament sheet starts from registration; only checked-in dancers are drawn", async () => {
+  const community = await createCommunity("Tournament Registration Test");
+  const admin = await staff(community, "admin");
+  const coordinator = await staff(community, "coordinator");
+  await admin.ok("/api/settings", { hiLowHighLevels: ["Advanced"], hiLowLowLevels: ["Novice"] });
+  await admin.ok("/api/register", { ...dancer("1", "Ann"), division: "Advanced", hiLow: true, hiLowRole: "Lead" });
+  await admin.ok("/api/register", { ...dancer("2", "Bea"), division: "Novice", hiLow: true, hiLowRole: "Follow" });
+  await admin.ok("/api/register", { ...dancer("3", "Cal"), division: "Intermediate", hiLow: true, hiLowRole: "Lead", bracket: true, bracketRole: "Follow" });
+  await admin.ok("/api/register", { ...dancer("4", "Dee"), division: "Novice" });
+  const dancers = `communities/${community.communityId}/competitors`;
+  const cal = (await adminDb.doc(`${dancers}/3`).get()).data()!;
+  assert.deepEqual([cal.hiLowRole, cal.bracket, cal.bracketRole], ["Lead", true, "Follow"]);
+
+  // An Intermediate isn't High or Low until the Admin places them.
+  const create = (entries: any[]) => admin.call("/api/heats/create", {
+    name: "Hi-Low - Prelim", division: "Hi-Low", role: "Mixed", competitorBibs: [], heatType: "Prelim", contestType: "Tournament", tournamentEntries: entries
+  });
+  const base = [{ bib: "1", role: "Lead" }, { bib: "2", role: "Follow" }];
+  assert.match((await create([...base, { bib: "3", role: "Lead" }])).data.error, /Place Cal as High or Low/);
+  const { heat } = (await create([...base, { bib: "3", role: "Lead", tier: "Low", }])).data;
+  assert.deepEqual(heat.tournamentEntries, [{ bib: "1", role: "Lead", tier: "High" }, { bib: "2", role: "Follow", tier: "Low" }, { bib: "3", role: "Lead", tier: "Low" }]);
+  await admin.ok("/api/settings", { currentHeatId: heat.id });
+
+  // Nobody is checked in yet, so there's nobody to finalize.
+  assert.equal((await coordinator.call("/api/settings", { checkInFinalized: true })).status, 400);
+  await coordinator.ok("/api/check-in", { bib: "1", heatId: heat.id, checkedIn: true });
+  await coordinator.ok("/api/check-in", { bib: "2", heatId: heat.id, checkedIn: true });
+  // A dancer the Floor Coordinator adds on the sheet is entered in the Hi-Low.
+  await coordinator.ok("/api/tournament/entry", { heatId: heat.id, bib: "4", role: "Follow" });
+  const dee = (await adminDb.doc(`${dancers}/4`).get()).data()!;
+  assert.deepEqual([dee.hiLow, dee.hiLowRole], [true, "Follow"]);
+  await coordinator.ok("/api/settings", { checkInFinalized: true });
+  // Finalized: check-in is locked.
+  assert.equal((await coordinator.call("/api/check-in", { bib: "3", heatId: heat.id, checkedIn: true })).status, 409);
+
+  const { heat: drawn } = await admin.ok("/api/tournament/draw", { heatId: heat.id });
+  // Cal wasn't checked in: Ann (High) leads both Low followers, once again.
+  assert.equal(drawn.couples.length, 2);
+  assert.ok(drawn.couples.every((c: any) => c.leadBib === "1"));
+  assert.deepEqual(drawn.couples.map((c: any) => c.followBib).sort(), ["2", "4"]);
+});

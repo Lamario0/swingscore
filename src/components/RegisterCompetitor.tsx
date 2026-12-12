@@ -220,6 +220,8 @@ export default function RegisterCompetitor({ competitors, onRegister, onUpdateCo
       {c.strictlySwing && <span className="block"><span className="font-semibold text-violet-500">Strictly</span> {c.strictlyDivision} {c.strictlyRole || c.role} · w/ {c.strictlyPartner}</span>}
       {c.strictlySwing && c.strictlySecond && <span className="block"><span className="font-semibold text-violet-500">Strictly</span> {c.strictlySecondDivision} {c.strictlySecondRole} · w/ {c.strictlySecondPartner}</span>}
       {c.routine && <span className="block"><span className="font-semibold text-violet-500">Routine</span> {c.routineDivision} · w/ {c.routinePartner}</span>}
+      {c.bracket && <span className="block"><span className="font-semibold text-violet-500">Bracket Tournament</span> · {(c.bracketRole || c.role) === "Lead" ? "Leader" : "Follower"}</span>}
+      {c.hiLow && <span className="block"><span className="font-semibold text-violet-500">Hi-Low</span> · {(c.hiLowRole || c.role) === "Lead" ? "Leader" : "Follower"}</span>}
     </>
   );
 

@@ -74,6 +74,8 @@ export function getAllContestEntries(c: EntrantFields): ContestEntry[] {
   if (c.routine && c.routineDivision) {
     entries.push({ contestType: "Routine", division: c.routineDivision, role: null, partner: c.routinePartner || "" });
   }
+  if (c.bracket) entries.push({ contestType: "Tournament", division: "Bracket Tournament", role: c.bracketRole || c.role, partner: "" });
+  if (c.hiLow) entries.push({ contestType: "Tournament", division: "Hi-Low", role: c.hiLowRole || c.role, partner: "" });
   return entries;
 }
 
@@ -106,6 +108,7 @@ export function roleUpdateForEntry(c: EntrantFields, contestType: string | null 
     return update;
   }
   if (contestType === "Routine") return {};
+  if (contestType === "Tournament") return division === "Hi-Low" ? { hiLowRole: role } : { bracketRole: role };
   const isSecond = !!c.jjSecond && c.jjSecondDivision === division && c.division !== division;
   const update: Partial<Competitor> = isSecond ? { jjSecondRole: role } : { role };
   if (c.jjSecond) Object.assign(update, isSecond ? { role: oppositeRole(role) } : { jjSecondRole: oppositeRole(role) });
@@ -273,5 +276,7 @@ export function validateContestEntries(v: Pick<Competitor, "division" | "role"> 
   }
   if (v.routine && !v.routinePartner?.trim()) return "Enter a partner name for Routine.";
   if (v.routine && !v.routineDivision) return "Choose a division for Routine.";
+  if (v.bracket && v.bracketRole !== "Lead" && v.bracketRole !== "Follow") return "Choose Leader or Follower for the Bracket Tournament.";
+  if (v.hiLow && v.hiLowRole !== "Lead" && v.hiLowRole !== "Follow") return "Choose Leader or Follower for the Hi-Low.";
   return null;
 }
