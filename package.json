@@ -11,7 +11,7 @@
     "start": "node dist/server.cjs",
     "clean": "rm -rf dist emulator-data",
     "lint": "tsc --noEmit",
-    "test": "firebase emulators:exec --only auth,firestore \"tsx --test tests/scoring.test.ts tests/rules.test.ts tests/api.test.ts\"",
+    "test": "firebase emulators:exec --only auth,firestore \"tsx --test tests/scoring.test.ts tests/tournament.test.ts tests/rules.test.ts tests/api.test.ts\"",
     "gateway:create": "tsx scripts/create-gateway.ts",
     "gateway:import": "tsx scripts/import-data-json.ts",
     "owner:grant": "tsx scripts/grant-owner.ts"

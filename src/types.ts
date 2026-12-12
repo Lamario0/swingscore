@@ -82,10 +82,44 @@ export interface Heat {
   // The line-up as created, before any alternate was promoted into it, so
   // reopening and re-finalizing check-in works the promotion out afresh.
   lineupBeforePromotion?: { competitorBibs: string[]; couples: { id: string; leadBib: string; followBib: string }[] };
-  contestType?: "Jack & Jill" | "Strictly Swing" | "Routine";
+  contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament";
   heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals";
   isCustom?: boolean;
   splits?: number[];
+  // Tournament contests only. Dancers enter by being added to the check-in
+  // sheet by a Floor Coordinator (no registration entry), on a side and, for
+  // Hi-Low, a tier worked out from their registered level.
+  tournamentEntries?: TournamentEntry[];
+  // Hi-Low: the levels counted as High and Low, copied from the contest's
+  // configuration when its check-in sheet was created.
+  hiLowLevels?: { high: string[]; low: string[] };
+  // Hi-Low: couples made only so a leftover dancer gets a partner; one of the
+  // two partners is dancing a second time. Listed last on the sheets.
+  repeatCoupleIds?: string[];
+  // Bracket Tournament: the bracket drawn from the couples, decided live by the Chief Judge.
+  bracket?: Bracket;
+}
+
+export interface TournamentEntry {
+  bib: string;
+  role: "Lead" | "Follow";
+  tier?: "High" | "Low";
+}
+
+// One battle: a couple id on each side, and the side the judges chose.
+export interface BracketMatch {
+  red: string | null;
+  blue: string | null;
+  winner?: "red" | "blue";
+}
+
+// rounds[0] is the first round; each later round's battle i is fed by the
+// winners of battles 2i (red) and 2i+1 (blue) of the round before it.
+export interface Bracket {
+  // Each round is wrapped in an object: Firestore can't store arrays of arrays.
+  rounds: { battles: BracketMatch[] }[];
+  // Between the two semifinal losers, red from the first semifinal.
+  thirdPlace: BracketMatch | null;
 }
 
 // The next round's line-up, worked out from a completed round's results and
@@ -94,7 +128,7 @@ export interface PendingLineup {
   name: string;
   division: string;
   heatType: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals";
-  contestType: "Jack & Jill" | "Strictly Swing" | "Routine";
+  contestType: "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament";
   role: "Lead" | "Follow" | "Mixed";
   competitorBibs: string[];
   couples: { id: string; leadBib: string; followBib: string }[];
@@ -150,7 +184,7 @@ export interface AppSettings {
   registrationEnabled?: boolean;
   checkInEnabled?: boolean;
   judgingEnabled?: boolean;
-  contestType?: "Jack & Jill" | "Strictly Swing" | "Routine";
+  contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament";
   division?: string;
   heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals";
   queuedHeatId?: string | null;
@@ -178,7 +212,7 @@ export interface AppSettings {
   judgeRoles?: ("Leaders" | "Followers" | "Finals" | "None")[];
   chiefJudgeName?: string;
   chiefJudgeRole?: "Leaders" | "Followers" | "Both" | "Finals" | "None";
-  nextContestType?: "Jack & Jill" | "Strictly Swing" | "Routine" | null;
+  nextContestType?: "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament" | null;
   nextDivision?: string | null;
   nextHeatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals" | null;
   nextJudgingStyle?: JudgingStyle;
@@ -193,6 +227,9 @@ export interface AppSettings {
   nextChiefJudgeName?: string;
   nextChiefJudgeRole?: "Leaders" | "Followers" | "Both" | "Finals" | "None";
   completedResults?: CompletedContestResult[];
+  // Hi-Low: the levels the admin counts as High and as Low.
+  hiLowHighLevels?: string[];
+  hiLowLowLevels?: string[];
   lockedDivisions?: string[];
   // Judge names/Chief Judge name that have been "claimed" by entering the scoring
   // console at least once. A claimed name can no longer be selected by a different
@@ -217,6 +254,8 @@ export interface CompletedContestResult {
   heatType: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals";
   timestamp: string;
   judgingStyle: JudgingStyle;
+  // Bracket Tournaments record only their top 3, and show placements alone.
+  placementsOnly?: boolean;
   rankings: {
     rank: number;
     bib: string;

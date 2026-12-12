@@ -3,6 +3,9 @@ import { Award, Check, Save, User, Clock, AlertTriangle, ChevronUp, ChevronDown,
 import { Competitor, Heat, ScoreRecord, JudgingStyle, CallbackValue, AppSettings } from "../types";
 import { checkSheetQuota, getJudgeHeatCompetitors, getSheetQuotas } from "../utils/calculations";
 import { getDisplayBib, projectCompetitorsForHeat, showsBibs } from "../utils/partners";
+import { isBracketHeat } from "../utils/tournament";
+import { apiRequest } from "../utils/api";
+import BracketView from "./tournament/BracketView";
 
 interface JudgePortalProps {
   competitors: Competitor[];
@@ -52,6 +55,8 @@ export default function JudgePortal({
   myClaimedJudge,
 }: JudgePortalProps) {
   const [claimError, setClaimError] = useState("");
+  const [bracketBusy, setBracketBusy] = useState<string | null>(null);
+  const [bracketError, setBracketError] = useState("");
   const [localScores, setLocalScores] = useState<{ [bib: string]: number }>({});
   const [localCallbacks, setLocalCallbacks] = useState<{ [bib: string]: CallbackValue }>({});
   const [localRawScores, setLocalRawScores] = useState<{ [bib: string]: string }>({});
@@ -890,6 +895,60 @@ export default function JudgePortal({
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
             Force Sync Status
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  // A Bracket Tournament has no judges' sheets: every judge votes each battle
+  // live, and the Chief Judge records the majority on the bracket.
+  if (isBracketHeat(activeHeat)) {
+    const isChief = judgeId === chiefName;
+    return (
+      <div className="space-y-6 animate-fade-in">
+        <div className={`p-4 rounded-2xl border flex justify-between items-center ${isDarkMode ? "bg-slate-900 border-slate-800" : "bg-white border-slate-100 shadow-sm"}`}>
+          <span className="text-xs font-mono font-bold text-slate-300">
+            Logged in as: <strong className="text-violet-400">{judgeId}</strong>{isChief ? " (Chief Judge)" : ""}
+          </span>
+          <button
+            onClick={async () => {
+              if (judgeId) await onReleaseJudge(judgeId);
+              if (onSelectJudge) onSelectJudge("");
+            }}
+            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-semibold"
+          >
+            Switch Judge
+          </button>
+        </div>
+        <div className={`p-5 rounded-2xl border ${isDarkMode ? "bg-slate-900 border-slate-800 text-slate-100" : "bg-white border-slate-200 text-slate-800 shadow-sm"}`}>
+          <h3 className="text-lg font-bold tracking-tight">{activeHeat.name}</h3>
+          <p className="text-xs text-slate-400 mt-1 mb-4">
+            {isChief
+              ? "Tap the couple the judges' majority chooses in each battle to send them through. Tap them again to undo."
+              : "No sheet for this contest: vote each battle live, red or blue. The Chief Judge records the majority."}
+          </p>
+          {bracketError && <p role="alert" className="mb-3 text-xs text-rose-500 font-semibold">{bracketError}</p>}
+          {activeHeat.bracket ? (
+            <BracketView
+              bracket={activeHeat.bracket}
+              competitors={competitors}
+              isDarkMode={isDarkMode}
+              busyKey={bracketBusy}
+              onPick={isChief ? async (round, match, winner) => {
+                setBracketBusy(`${round}:${match}`);
+                setBracketError("");
+                try {
+                  await apiRequest("/api/tournament/bracket", { heatId: activeHeat.id, round, match, winner });
+                } catch (err: any) {
+                  setBracketError(err?.message || "That didn't save. Try again.");
+                } finally {
+                  setBracketBusy(null);
+                }
+              } : undefined}
+            />
+          ) : (
+            <p className="text-xs text-slate-400">The bracket hasn't been drawn yet.</p>
+          )}
         </div>
       </div>
     );

@@ -7,7 +7,7 @@ import type { Competitor, ContestEntryFields } from "../types";
 
 type EntrantFields = Pick<Competitor, "bib" | "name" | "role" | "division" | "heatStatus"> & ContestEntryFields;
 
-type ContestType = "Jack & Jill" | "Strictly Swing" | "Routine";
+type ContestType = "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament";
 
 // One division a dancer entered a contest in. Routines have no role (null).
 export interface ContestEntry {
@@ -24,10 +24,16 @@ export function isPartneredContest(contestType?: string | null): boolean {
   return contestType === "Strictly Swing" || contestType === "Routine";
 }
 
+// Contests danced in fixed couples from the first round: the partnered ones,
+// and Tournaments, whose couples are drawn at random.
+export function isFixedCouplesContest(contestType?: string | null): boolean {
+  return isPartneredContest(contestType) || contestType === "Tournament";
+}
+
 // Couples heats are judged as couple units rather than as separate Leader and
 // Follower fields: every Jack & Jill Finals, and every round of a partnered contest.
 export function isCouplesHeat(heat: { heatType?: string | null; contestType?: string | null; name?: string }): boolean {
-  return heat.heatType === "Finals" || !!heat.name?.includes("Finals") || isPartneredContest(heat.contestType);
+  return heat.heatType === "Finals" || !!heat.name?.includes("Finals") || isPartneredContest(heat.contestType) || heat.contestType === "Tournament";
 }
 
 // Routine couples are known by their names, so no screen shows their bibs.
@@ -36,7 +42,10 @@ export function showsBibs(contestType?: string | null): boolean {
 }
 
 // Strictly Swing couples are known by the leader's bib alone.
+// Tournament couples are drawn, and a Hi-Low dancer can dance twice, so they
+// show both bibs.
 export function getDisplayBib(id: string, contestType?: string | null): string {
+  if (contestType === "Tournament" && id.includes("_")) return id.replace("_", "/");
   if (contestType !== "Strictly Swing" || !id.includes("_")) return id;
   const [leadBib, followBib] = id.split("_");
   return leadBib || followBib;
@@ -229,9 +238,12 @@ export function isActiveInHeat(c: Pick<Competitor, "heatStatus">, heatId: string
 // `checkedIn`/`scratched`/`division`/`role` even for a second-division entry.
 export function projectCompetitorsForHeat<T extends EntrantFields & Pick<Competitor, "checkedIn" | "scratched">>(
   competitors: T[],
-  heat: { id: string; contestType?: string | null; division: string }
+  heat: { id: string; contestType?: string | null; division: string; tournamentEntries?: { bib: string; role: "Lead" | "Follow" }[] }
 ): T[] {
-  const sides = getEntrantSides(competitors, heat.contestType || "Jack & Jill", heat.division);
+  // Tournament dancers have no registration entry: the check-in sheet holds their side.
+  const sides = heat.contestType === "Tournament"
+    ? new Map((heat.tournamentEntries || []).map((e) => [e.bib, e.role] as const))
+    : getEntrantSides(competitors, heat.contestType || "Jack & Jill", heat.division);
   return competitors.map((c) => {
     const side = sides.get(c.bib);
     return {

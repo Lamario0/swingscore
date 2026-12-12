@@ -441,7 +441,7 @@ export default function ScoringDashboard({ communityId, settings, competitors, h
         <div className="space-y-4">
           {visible.slice().reverse().map((contest) => {
             const isExpanded = !!expandedIds[contest.id];
-            const matrix = isExpanded ? buildMatrix(contest, heats, competitors, scores, settings) : null;
+            const matrix = isExpanded && !contest.placementsOnly ? buildMatrix(contest, heats, competitors, scores, settings) : null;
             const options = getContestOptions(settings, contest.heatId);
             const sideFilter: SideFilter = options.sideFilter || "all";
             const chiefTieOrder = options.chiefTieOrder || [];
@@ -469,7 +469,7 @@ export default function ScoringDashboard({ communityId, settings, competitors, h
                         {contest.heatType}
                       </span>
                       <span className="text-[9px] px-2 py-0.5 rounded-full bg-slate-500/10 text-slate-400 font-semibold font-mono flex items-center gap-1">
-                        {styleIcon(contest.judgingStyle)} {styleLabel(contest.judgingStyle)}
+                        {contest.placementsOnly ? "Live bracket" : <>{styleIcon(contest.judgingStyle)} {styleLabel(contest.judgingStyle)}</>}
                       </span>
                       <span className="text-[9px] px-2 py-0.5 rounded-full bg-slate-500/10 text-slate-400 font-semibold font-mono">
                         {contest.completedAt || contest.timestamp}
@@ -507,7 +507,17 @@ export default function ScoringDashboard({ communityId, settings, competitors, h
 
                 {isExpanded && (
                   <div className="px-4 pb-4 border-t border-slate-100 dark:border-slate-800/80 pt-3">
-                    {!matrix ? (
+                    {contest.placementsOnly ? (
+                      // A Bracket Tournament was decided live, so its record is its top 3.
+                      <ol className="space-y-1.5 text-sm">
+                        {contest.rankings.map((r) => (
+                          <li key={r.bib} className="flex items-center gap-3">
+                            <span className="font-mono font-bold text-violet-500 w-10">{formatPlacement(r.rank)}</span>
+                            {r.name}
+                          </li>
+                        ))}
+                      </ol>
+                    ) : !matrix ? (
                       <p className="text-xs text-slate-400 italic py-4 text-center">
                         The original heat record for this contest is no longer available (it may have been deleted), so the judge-by-judge scoring sheet can't be rebuilt.
                       </p>

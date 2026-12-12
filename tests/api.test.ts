@@ -1765,3 +1765,108 @@ test("the owner moves a subscription to another gateway", async () => {
   await adminDb.doc(`communities/${other.communityId}`).update({ organizerEmail: "someone.else@example.com" });
   assert.equal((await owner.call(`/api/owner/gateways/${other.communityId}/move-subscription`, { fromGatewayId: fresh.communityId, confirmName: "Taken Gateway" })).status, 409);
 });
+
+const staff = async (community: Awaited<ReturnType<typeof createCommunity>>, role: string) => {
+  const device = new Device();
+  await device.connect(community.gatewayCode);
+  await device.login(role, (community.passcodes as any)[role]);
+  return device;
+};
+
+test("a Bracket Tournament: coordinators add, draw and finalize; the Chief Judge decides it", async () => {
+  const community = await createCommunity("Bracket Test");
+  const admin = await staff(community, "admin");
+  const coordinator = await staff(community, "coordinator");
+  const levels = ["Newcomer", "Pro", "Novice", "All-Star", "Intermediate", "Advance", "Open", "Novice"];
+  for (let i = 1; i <= 8; i++) await admin.ok("/api/register", { ...dancer(String(i), `D${i}`), division: levels[i - 1] });
+  await admin.ok("/api/settings", { chiefJudgeName: "Chief Judge", chiefJudgeRole: "Both" });
+
+  const { heat } = await admin.ok("/api/heats/create", {
+    name: "Bracket Tournament Tournament - Finals", division: "Bracket Tournament", role: "Mixed",
+    competitorBibs: ["1"], heatType: "Finals", contestType: "Tournament"
+  });
+  assert.deepEqual(heat.competitorBibs, [], "the sheet starts empty");
+  await admin.ok("/api/settings", { currentHeatId: heat.id });
+
+  // Any level, any registered dancer; the role is chosen on the sheet.
+  for (let i = 1; i <= 3; i++) await coordinator.ok("/api/tournament/entry", { heatId: heat.id, bib: String(i), role: i % 2 ? "Lead" : "Follow" });
+  assert.equal((await coordinator.call("/api/tournament/draw", { heatId: heat.id })).status, 400);
+  assert.equal((await coordinator.call("/api/settings", { checkInFinalized: true })).status, 400);
+  await coordinator.ok("/api/tournament/entry", { heatId: heat.id, bib: "4", role: "Follow" });
+  assert.match((await coordinator.call("/api/tournament/draw", { heatId: heat.id })).data.error, /2 couples/);
+  for (let i = 5; i <= 8; i++) await coordinator.ok("/api/tournament/entry", { heatId: heat.id, bib: String(i), role: i % 2 ? "Lead" : "Follow" });
+  assert.match((await coordinator.call("/api/settings", { checkInFinalized: true })).data.error, /Draw the couples/);
+
+  const { heat: drawn } = await coordinator.ok("/api/tournament/draw", { heatId: heat.id });
+  assert.equal(drawn.couples.length, 4);
+  assert.deepEqual(drawn.bracket.rounds.map((r: any) => r.battles.length), [2, 1]);
+  await coordinator.ok("/api/settings", { checkInFinalized: true });
+  assert.equal((await coordinator.call("/api/tournament/entry", { heatId: heat.id, bib: "1", remove: true })).status, 409);
+
+  // Only the Chief Judge (or the Admin) records results.
+  const judge = await staff(community, "judge");
+  await judge.ok("/api/judge/claim", { name: "Judge A" });
+  assert.equal((await judge.call("/api/tournament/bracket", { heatId: heat.id, round: 0, match: 0, winner: "red" })).status, 403);
+  const chief = await staff(community, "judge");
+  await chief.ok("/api/judge/claim", { name: "Chief Judge" });
+  await chief.ok("/api/tournament/bracket", { heatId: heat.id, round: 0, match: 0, winner: "red" });
+  await chief.ok("/api/tournament/bracket", { heatId: heat.id, round: 0, match: 1, winner: "blue" });
+  await chief.ok("/api/tournament/bracket", { heatId: heat.id, round: 1, match: 0, winner: "blue" });
+  const { heat: done } = await chief.ok("/api/tournament/bracket", { heatId: heat.id, round: "third", match: 0, winner: "red" });
+  const [semi1, semi2] = done.bracket.rounds[0].battles;
+  assert.equal(done.bracket.rounds[1].battles[0].winner, "blue");
+  assert.equal(done.bracket.rounds[1].battles[0].blue, semi2.blue);
+  assert.equal(done.bracket.thirdPlace.red, semi1.blue);
+
+  // A completed bracket is recorded as placements only.
+  const sheet = buildContestSheet(
+    { id: "r", heatId: heat.id, name: heat.name, division: heat.division, heatType: "Finals", timestamp: "", judgingStyle: "placement", placementsOnly: true,
+      rankings: [{ rank: 1, bib: semi2.blue, name: "A & B" }, { rank: 2, bib: semi1.red, name: "C & D" }, { rank: 3, bib: semi1.blue, name: "E & F" }] },
+    done, await readState(community.communityId)
+  );
+  assert.deepEqual(sheet.rows.slice(-4), [["Place", "Couple"], ["1st", "A & B"], ["2nd", "C & D"], ["3rd", "E & F"]]);
+});
+
+test("a Hi-Low: tiers from registered levels, the Admin draws once the sheet is finalized", async () => {
+  const community = await createCommunity("Hi-Low Test");
+  const admin = await staff(community, "admin");
+  const coordinator = await staff(community, "coordinator");
+  const roster = [["1", "Pro"], ["2", "Novice"], ["3", "All-Star"], ["4", "Newcomer"], ["5", "Novice"], ["6", "Intermediate"]];
+  for (const [bib, division] of roster) await admin.ok("/api/register", { ...dancer(bib, `D${bib}`), division });
+  await admin.ok("/api/settings", { hiLowHighLevels: ["All-Star", "Pro"], hiLowLowLevels: ["Newcomer", "Novice"] });
+
+  const { heat } = await admin.ok("/api/heats/create", {
+    name: "Hi-Low Tournament - Prelim", division: "Hi-Low", role: "Mixed", competitorBibs: [], heatType: "Prelim", contestType: "Tournament"
+  });
+  assert.deepEqual(heat.hiLowLevels, { high: ["All-Star", "Pro"], low: ["Newcomer", "Novice"] });
+  await admin.ok("/api/settings", { currentHeatId: heat.id });
+
+  // Intermediate is in neither group.
+  assert.match((await coordinator.call("/api/tournament/entry", { heatId: heat.id, bib: "6", role: "Lead" })).data.error, /isn't a High or Low level/);
+  await coordinator.ok("/api/tournament/entry", { heatId: heat.id, bib: "1", role: "Lead" });   // High
+  await coordinator.ok("/api/tournament/entry", { heatId: heat.id, bib: "3", role: "Lead" });   // High
+  await coordinator.ok("/api/tournament/entry", { heatId: heat.id, bib: "2", role: "Follow" }); // Low
+  await coordinator.ok("/api/tournament/entry", { heatId: heat.id, bib: "4", role: "Lead" });   // Low leader, no High follower
+
+  // Coordinators don't draw a Hi-Low, and the Admin waits for the finalized sheet.
+  assert.equal((await coordinator.call("/api/tournament/draw", { heatId: heat.id })).status, 403);
+  assert.equal((await admin.call("/api/tournament/draw", { heatId: heat.id })).status, 409);
+  await coordinator.ok("/api/settings", { checkInFinalized: true });
+  const { heat: drawn, notes } = await admin.ok("/api/tournament/draw", { heatId: heat.id });
+  assert.equal(drawn.couples.length, 2);
+  assert.ok(drawn.couples.every((c: any) => c.followBib === "2" && ["1", "3"].includes(c.leadBib)));
+  assert.equal(drawn.repeatCoupleIds.length, 1);
+  assert.deepEqual(drawn.unpairedBibs, ["4"]);
+  assert.deepEqual(notes, [
+    "1 Low follower will dance again, partnering the extra High leader.",
+    "1 Low leader can't be paired: there are no High followers."
+  ]);
+  assert.deepEqual(drawn.competitorBibs, drawn.couples.map((c: any) => c.id));
+
+  // Once a judge has scored, the couples stay as drawn.
+  const coupleId = drawn.couples[0].id;
+  await adminDb.doc(`communities/${community.communityId}/heats/${heat.id}/scores/Judge%20A__${coupleId}`).set({
+    id: `Judge%20A__${coupleId}`, judgeId: "Judge A", heatId: heat.id, competitorBib: coupleId, score: 0, isCallback: "Yes", timestamp: 1
+  });
+  assert.equal((await admin.call("/api/tournament/draw", { heatId: heat.id })).status, 409);
+});

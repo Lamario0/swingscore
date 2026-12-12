@@ -1,3 +1,4 @@
+import { getBracketPlacements, getCoupleName, isBracketHeat } from "../utils/tournament";
 import React, { useEffect, useRef, useState } from "react";
 import { Award, Medal, Landmark, Check, AlertCircle, TrendingUp, Users, Lock, ChevronDown } from "lucide-react";
 import { Competitor, Heat, ScoreRecord, AppSettings } from "../types";
@@ -114,6 +115,9 @@ export default function ResultsDashboard({
     );
   }
 
+  // A Bracket Tournament shows only its top 3, as placements.
+  const isBracket = isBracketHeat(currentHeat);
+  const bracketPlacements = currentHeat.bracket ? getBracketPlacements(currentHeat.bracket) : [null, null, null];
   const outcome = getContestOutcome(currentHeat, competitors, scores, settings);
   const { judgingStyle } = outcome;
   const contestOptions = getContestOptions(settings, currentHeat.id);
@@ -228,9 +232,19 @@ export default function ResultsDashboard({
       <div className={`p-6 rounded-2xl border transition-all ${isDarkMode ? "bg-slate-900 border-slate-800 text-slate-100" : "bg-white border-slate-200 shadow-sm text-slate-800"}`}>
         <h3 className="text-lg font-bold tracking-tight mb-4 flex items-center gap-2">
           <Medal className="w-5 h-5 text-violet-500" />
-          Scoring Matrix
+          {isBracket ? "Placements" : "Scoring Matrix"}
         </h3>
 
+        {isBracket ? (
+          <ol id="bracket-placements" className="space-y-2">
+            {bracketPlacements.map((id, i) => (
+              <li key={i} className={`flex items-center gap-3 p-3 rounded-xl border ${isDarkMode ? "border-slate-800" : "border-slate-200"}`}>
+                <span className="font-mono font-bold text-violet-500 w-10">{["1st", "2nd", "3rd"][i]}</span>
+                <span className="text-sm font-semibold">{id ? getCoupleName(id, competitors) : <span className="text-slate-400 italic font-normal">Not decided yet</span>}</span>
+              </li>
+            ))}
+          </ol>
+        ) : (<>
         {hasSideTabs && (
           <div className="flex p-1 mb-4 w-fit rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
             {(["Lead", "Follow"] as const).map((side) => (
@@ -438,6 +452,7 @@ export default function ResultsDashboard({
           </p>
         )}
 
+        </>)}
       </div>
     </div>
   );

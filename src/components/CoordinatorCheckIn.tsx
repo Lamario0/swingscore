@@ -3,6 +3,7 @@ import { UserCheck, Search, Users, ShieldAlert, CheckSquare, Trash2, Award, Lock
 import { Competitor, AppSettings, Heat, ContestEntryFields } from "../types";
 import { getAlternatePromotions, getOriginalLineup } from "../utils/alternates";
 import { findRegisteredPartner, getContestEntry, getContestRole, isPartneredContest, isRegisteredFor, projectCompetitorsForHeat, validateContestEntries } from "../utils/partners";
+import TournamentCheckIn from "./tournament/TournamentCheckIn";
 import ContestEntryInputs, { emptyContestEntries, contestEntriesFrom } from "./ContestEntryInputs";
 
 interface CoordinatorCheckInProps {
@@ -719,6 +720,16 @@ export default function CoordinatorCheckIn({
 
   return (
     <div className="space-y-6">
+      {activeHeat && activeContestType === "Tournament" ? (
+        <TournamentCheckIn
+          heat={activeHeat}
+          competitors={competitors}
+          isFinalized={isSheetFinalized}
+          onSetFinalized={setSheetFinalized}
+          onCheckInToggle={onCheckInToggle}
+          isDarkMode={isDarkMode}
+        />
+      ) : (<>
       {isSheetFinalized && (
         <div className="p-4 rounded-xl bg-green-500/10 border border-green-500/20 text-green-600 dark:text-green-400 text-xs flex items-center justify-between gap-3 animate-fade-in shadow-xs">
           <div className="flex items-center gap-2.5">
@@ -1381,6 +1392,7 @@ export default function CoordinatorCheckIn({
         </div>
         </>)}
       </div>
+      </>)}
 
       {/* Switch between the Live and queued Next contest, under the board */}
       {queuedHeat && (() => {

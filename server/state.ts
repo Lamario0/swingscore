@@ -145,6 +145,8 @@ export function autoPopulateHeats(state: AppState) {
     // A round made from the last round's finalists keeps its line-up (alternates
     // step in when check-in is finalized), never everyone who's checked in.
     if (heat.finalistBibs) return;
+    // A Tournament's dancers are the ones its Floor Coordinators added and drawn.
+    if (heat.contestType === "Tournament") return;
     const isActive = (c: Competitor) => isActiveInHeat(c, heat.id);
 
     const div = heat.division;

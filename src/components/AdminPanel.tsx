@@ -3,8 +3,11 @@ import { Shield, Sparkles, RefreshCw, Trash2, PlusCircle, CheckSquare, Settings,
 import { Competitor, Heat, JudgingStyle, AppSettings, ScoreRecord, CallbackValue, CompletedContestResult, ContestEntryFields, PendingLineup } from "../types";
 import { calculateHeatResults, checkSheetQuota, formatRelativePlacements, getContestOptions, getJudgeHeatCompetitors, getQueuedPromotion, getSheetQuotas } from "../utils/calculations";
 import { getOriginalLineup } from "../utils/alternates";
-import { buildRegisteredCouples, findRegisteredPartner, getDisplayBib, getDivisionLockKey, getEntrantSides, getHeatStatus, isActiveInHeat, isCouplesHeat, isPartneredContest, isRegisteredFor, projectCompetitorsForHeat, roleUpdateForEntry, showsBibs, validateContestEntries } from "../utils/partners";
+import { buildRegisteredCouples, isFixedCouplesContest, findRegisteredPartner, getDisplayBib, getDivisionLockKey, getEntrantSides, getHeatStatus, isActiveInHeat, isCouplesHeat, isPartneredContest, isRegisteredFor, projectCompetitorsForHeat, roleUpdateForEntry, showsBibs, validateContestEntries } from "../utils/partners";
 import ContestEntryInputs, { emptyContestEntries, contestEntriesFrom } from "./ContestEntryInputs";
+import HiLowLevelPicker from "./tournament/HiLowLevelPicker";
+import TournamentAdminCard from "./tournament/TournamentAdminCard";
+import { TOURNAMENT_DIVISIONS, getContestName, getBracketPlacements, getCoupleName, isBracketComplete, isBracketHeat } from "../utils/tournament";
 
 function shuffle<T>(array: T[]): T[] {
   const copy = [...array];
@@ -30,9 +33,9 @@ interface AdminPanelProps {
   scores: ScoreRecord[];
   settings: AppSettings;
   onUpdateSettings: (newSettings: Partial<AppSettings>) => Promise<void>;
-  onCreateHeat: (heat: { name: string; division: string; role: "Lead" | "Follow" | "Mixed"; competitorBibs: string[]; couples?: { id: string; leadBib: string; followBib: string }[]; unpairedBibs?: string[]; finalistBibs?: string[]; alternateBibs?: string[]; sourceHeatId?: string; heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals"; contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" }, target?: "live" | "next") => Promise<void>;
+  onCreateHeat: (heat: { name: string; division: string; role: "Lead" | "Follow" | "Mixed"; competitorBibs: string[]; couples?: { id: string; leadBib: string; followBib: string }[]; unpairedBibs?: string[]; finalistBibs?: string[]; alternateBibs?: string[]; sourceHeatId?: string; heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals"; contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament" }, target?: "live" | "next") => Promise<void>;
   onDeleteHeat: (heatId: string) => Promise<void>;
-  onUpdateHeat: (heatId: string, updates: { name?: string; division?: string; role?: "Lead" | "Follow" | "Mixed"; competitorBibs?: string[]; couples?: any[]; isCustom?: boolean; splits?: number[]; heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals"; contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" }) => Promise<void>;
+  onUpdateHeat: (heatId: string, updates: { name?: string; division?: string; role?: "Lead" | "Follow" | "Mixed"; competitorBibs?: string[]; couples?: any[]; isCustom?: boolean; splits?: number[]; heatType?: "Prelim" | "Semi-Final" | "Quarter Final" | "Finals"; contestType?: "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament" }) => Promise<void>;
   onSimulateScores: (heatId: string) => Promise<void>;
   onResetDatabase: () => Promise<void>;
   onClearAllDatabase?: () => Promise<void>;
@@ -501,7 +504,7 @@ export default function AdminPanel({
   // Draw mode partners a Jack & Jill Finals: followers, listed in bib order at
   // the bottom of the card, are dragged onto leaders. A follower dropped on a
   // leader who already has a partner swaps places with that partner.
-  const isDrawSheet = isDrawMode && !!activeHeat && activeHeat.heatType === "Finals" && !isPartneredContest(activeHeat.contestType);
+  const isDrawSheet = isDrawMode && !!activeHeat && activeHeat.heatType === "Finals" && !isFixedCouplesContest(activeHeat.contestType);
   const drawFollowers = (activeHeat?.couples || [])
     .map((couple) => couple.followBib)
     .filter((bib): bib is string => !!bib)
@@ -981,7 +984,7 @@ export default function AdminPanel({
       seen[side] += 1;
       return { bib, label: `${side === "Follow" ? "Follower" : "Leader"} Alt ${seen[side]}` };
     });
-    const isPartnered = isPartneredContest(lineup.contestType);
+    const isPartnered = isFixedCouplesContest(lineup.contestType);
     const tab = activeHeatControlTab;
 
     const createSheet = async () => {
@@ -1072,7 +1075,8 @@ export default function AdminPanel({
   }, [guideStep]);
 
   const liveHeat = heats.find((h) => h.id === settings.currentHeatId);
-  const isLiveHeatComplete = !!(
+  // A Bracket Tournament has no sheets: it's complete once 1st to 3rd are decided.
+  const isLiveHeatComplete = isBracketHeat(liveHeat) ? !!liveHeat?.bracket && isBracketComplete(liveHeat.bracket) : !!(
     liveHeat && 
     liveHeat.competitorBibs.length > 0 && 
     (() => {
@@ -1142,7 +1146,8 @@ export default function AdminPanel({
     ? []
     : [...liveHeatResults].sort((a, b) => a.rank - b.rank);
 
-  const nextPhaseOptions = liveHeat ? getNextPhaseOptions(liveHeat.heatType) : [];
+  // A Hi-Low goes straight from its Prelim to its Final.
+  const nextPhaseOptions = liveHeat ? (liveHeat.contestType === "Tournament" ? (liveHeat.heatType === "Prelim" ? ["Finals" as const] : []) : getNextPhaseOptions(liveHeat.heatType)) : [];
 
   // Fallback advancement source: once "Complete Heat" is clicked, the heat
   // stops being `liveHeat` (currentHeatId moves on/clears), so the section
@@ -1256,7 +1261,7 @@ export default function AdminPanel({
   );
 
   // Current / Next Contest Parameters States
-  const [contestType, setContestType] = useState<"Jack & Jill" | "Strictly Swing" | "Routine">(settings.contestType || "Jack & Jill");
+  const [contestType, setContestType] = useState<"Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament">(settings.contestType || "Jack & Jill");
   const [division, setDivision] = useState<string>(settings.division || "Novice");
   const [heatType, setHeatType] = useState<"Prelim" | "Semi-Final" | "Quarter Final" | "Finals">(settings.heatType || "Prelim");
 
@@ -1338,10 +1343,13 @@ export default function AdminPanel({
     if (contest === "Routine") {
       return ["Novice", "Intermediate", "Open"];
     }
+    if (contest === "Tournament") return TOURNAMENT_DIVISIONS;
     return ["Newcomer", "Novice", "Intermediate", "Advance", "All-Star", "Pro", "Open"];
   };
 
-  const handleContestTypeChange = (newContest: "Jack & Jill" | "Strictly Swing" | "Routine") => {
+  const isBracketConfig = contestType === "Tournament" && division === "Bracket Tournament";
+
+  const handleContestTypeChange = (newContest: "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament") => {
     setContestType(newContest);
     const validDivs = getDivisionsForContest(newContest);
     if (!validDivs.includes(division)) {
@@ -1351,9 +1359,17 @@ export default function AdminPanel({
     if (newContest === "Routine" && heatType !== "Finals") {
       setHeatType("Finals");
     }
-    if (newContest === "Routine") {
+    if (newContest === "Routine" || newContest === "Tournament") {
       setNewHeatRole("Mixed");
     }
+    if (newContest === "Tournament") applyTournamentDivision(validDivs.includes(division) ? division : validDivs[0]);
+  };
+
+  // A Bracket Tournament is one live round decided battle by battle, so its
+  // phase is always Finals; a Hi-Low has a Prelim and a Final.
+  const applyTournamentDivision = (div: string) => {
+    if (div === "Bracket Tournament") setHeatType("Finals");
+    else if (div === "Hi-Low") setHeatType("Prelim");
   };
 
   const handleApplyContestParameters = async () => {
@@ -1368,8 +1384,9 @@ export default function AdminPanel({
         } as any);
       } else {
         // If there is an active Live Heat and floor coordinator check-in has not been finalized, adjust the current heat
-        if (settings.currentHeatId && !settings.checkInFinalized) {
-          const formattedName = `${division} ${contestType} - ${heatType}`;
+        // A Tournament's roster is whoever the Floor Coordinators added, never registration.
+        if (settings.currentHeatId && !settings.checkInFinalized && contestType !== "Tournament" && heats.find((h) => h.id === settings.currentHeatId)?.contestType !== "Tournament") {
+          const formattedName = getContestName(contestType, division, heatType);
           const computedRole = "Mixed";
           const isCouplesContest = isCouplesHeat({ contestType, heatType });
 
@@ -1438,7 +1455,7 @@ export default function AdminPanel({
         nextContestConfigLocked: true,
         nextScoringConfirmed: false
       } as any);
-      setNewHeatName(`${division} ${contestType} - ${heatType}`);
+      setNewHeatName(getContestName(contestType, division, heatType));
       setNewHeatRole("Mixed");
       setActiveHeatControlTab("next");
     } catch (err) {
@@ -1481,14 +1498,14 @@ export default function AdminPanel({
       alternateBibs: string[];
       // The round these finalists come from.
       sourceHeatId: string;
-      contestTypeForNext: "Jack & Jill" | "Strictly Swing" | "Routine";
+      contestTypeForNext: "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament";
       divisionForNext: string;
       // Set when the caller has just completed the Live Contest, since
       // `settings` here still describes the slots from before that.
       slotsAfterCompletion?: { hasLive: boolean; hasQueued: boolean; completedNote: string };
     }
   ): Promise<boolean> => {
-    const isPartneredNext = isPartneredContest(opts.contestTypeForNext);
+    const isPartneredNext = isFixedCouplesContest(opts.contestTypeForNext);
     const isCouplesTarget = targetHeatType === "Finals" || isPartneredNext;
 
     let finalBibs: string[] = [];
@@ -1554,7 +1571,7 @@ export default function AdminPanel({
     }
 
     const createAsLive = !hasLive && !hasQueued;
-    const formattedName = `${opts.divisionForNext} ${opts.contestTypeForNext} - ${targetHeatType}`;
+    const formattedName = getContestName(opts.contestTypeForNext, opts.divisionForNext, targetHeatType);
 
     // The line-up waits in the check-in sheet creator, finalists and alternates
     // together, until the Admin creates the sheet for the Floor Coordinator.
@@ -1682,6 +1699,15 @@ export default function AdminPanel({
           chiefJudgeRole: settings.chiefJudgeRole
         }
       };
+
+      // A Bracket Tournament records its top 3 only, as placements.
+      if (isBracketHeat(liveHeatToComplete)) {
+        const placed = liveHeatToComplete.bracket ? getBracketPlacements(liveHeatToComplete.bracket) : [];
+        completedItem.placementsOnly = true;
+        completedItem.judgingStyle = "placement";
+        completedItem.rankings = placed.flatMap((id, i) => id ? [{ rank: i + 1, bib: id, name: getCoupleName(id, competitors) }] : []);
+        delete completedItem.configSnapshot;
+      }
 
       updatedCompletedResults = [
         ...updatedCompletedResults.filter(r => r.heatId !== liveHeatToComplete.id), // replace if already exists
@@ -1892,8 +1918,14 @@ export default function AdminPanel({
       return;
     }
 
-    if (selectedBibs.length === 0) {
+    // A Tournament's sheet starts empty: the Floor Coordinators add its dancers.
+    const isTournamentSheet = contestType === "Tournament";
+    if (selectedBibs.length === 0 && !isTournamentSheet) {
       setFormError("Please select at least one competitor to assign to this heat.");
+      return;
+    }
+    if (isTournamentSheet && division === "Hi-Low" && (!(settings.hiLowHighLevels || []).length || !(settings.hiLowLowLevels || []).length)) {
+      setFormError("Choose the High and Low levels in Contest Configuration first.");
       return;
     }
 
@@ -1939,8 +1971,8 @@ export default function AdminPanel({
       await onCreateHeat({
         name: newHeatName.trim(),
         division: division,
-        role: sheetCouples ? "Mixed" : newHeatRole,
-        competitorBibs: sheetBibs,
+        role: sheetCouples || isTournamentSheet ? "Mixed" : newHeatRole,
+        competitorBibs: isTournamentSheet ? [] : sheetBibs,
         couples: sheetCouples,
         unpairedBibs: sheetUnpaired,
         heatType: heatType,
@@ -1951,11 +1983,13 @@ export default function AdminPanel({
       // registration for it (regardless of contest phase) so the roster can't shift underneath it.
       const alreadyLocked = settings.lockedDivisions || [];
       const lockKey = getDivisionLockKey(contestType, division);
-      if (!alreadyLocked.includes(lockKey)) {
+      if (!isTournamentSheet && !alreadyLocked.includes(lockKey)) {
         await onUpdateSettings({ lockedDivisions: [...alreadyLocked, lockKey] });
       }
 
-      setFormSuccess(`Heat "${newHeatName}" created successfully with ${selectedBibs.length} dancers! Registration for ${division} ${contestType} is now closed.`);
+      setFormSuccess(isTournamentSheet
+        ? `Check-in sheet "${newHeatName}" created. The Floor Coordinators can now add dancers to it.`
+        : `Heat "${newHeatName}" created successfully with ${selectedBibs.length} dancers! Registration for ${division} ${contestType} is now closed.`);
       setNewHeatName("");
       setSelectedBibs([]);
     } catch (err: any) {
@@ -2359,6 +2393,7 @@ export default function AdminPanel({
                     <option value="Jack & Jill">Jack & Jill</option>
                     <option value="Strictly Swing">Strictly Swing</option>
                     <option value="Routine">Routine</option>
+                    <option value="Tournament">Tournament</option>
                   </select>
                 </div>
 
@@ -2369,7 +2404,10 @@ export default function AdminPanel({
                     id="division-setup"
                     value={division}
                     disabled={isContestConfigLocked}
-                    onChange={(e) => setDivision(e.target.value)}
+                    onChange={(e) => {
+                      setDivision(e.target.value);
+                      if (contestType === "Tournament") applyTournamentDivision(e.target.value);
+                    }}
                     className={`w-full px-3 py-2 text-xs rounded-xl border focus:outline-none focus:ring-1 focus:ring-violet-500 font-medium ${
                       isContestConfigLocked ? "opacity-50 cursor-not-allowed" : ""
                     } ${
@@ -2388,7 +2426,7 @@ export default function AdminPanel({
                   <select
                     id="heat-type-setup"
                     value={heatType}
-                    disabled={contestType === "Routine" || isContestConfigLocked}
+                    disabled={contestType === "Routine" || isBracketConfig || isContestConfigLocked}
                     onChange={(e) => {
                       const newHeatType = e.target.value as any;
                       setHeatType(newHeatType);
@@ -2416,18 +2454,21 @@ export default function AdminPanel({
                       }
                     }}
                     className={`w-full px-3 py-2 text-xs rounded-xl border focus:outline-none focus:ring-1 focus:ring-violet-500 font-medium ${
-                      contestType === "Routine" || isContestConfigLocked ? "opacity-50 cursor-not-allowed" : ""
+                      contestType === "Routine" || isBracketConfig || isContestConfigLocked ? "opacity-50 cursor-not-allowed" : ""
                     } ${
                       isDarkMode ? "bg-slate-800 border-slate-700 text-slate-100" : "bg-slate-50 border-slate-200 text-slate-800"
                     }`}
                   >
                     <option value="Prelim">Prelim</option>
-                    <option value="Quarter Final">Quarter Final</option>
-                    <option value="Semi-Final">Semi-Final</option>
+                    {contestType !== "Tournament" && <option value="Quarter Final">Quarter Final</option>}
+                    {contestType !== "Tournament" && <option value="Semi-Final">Semi-Final</option>}
                     <option value="Finals">Finals</option>
                   </select>
                   {contestType === "Routine" && (
                     <p className="text-[10px] text-slate-400 mt-1 italic">Routines are always judged as Finals.</p>
+                  )}
+                  {isBracketConfig && (
+                    <p className="text-[10px] text-slate-400 mt-1 italic">A bracket is one live round: the judges vote each battle in front of the audience, and the Chief Judge records it on the bracket.</p>
                   )}
                   {isContestConfigLocked && (
                     <p className="text-[10px] text-violet-400 mt-1.5 flex items-center gap-1 font-semibold">
@@ -2442,6 +2483,16 @@ export default function AdminPanel({
                     </p>
                   )}
                 </div>
+
+                {contestType === "Tournament" && division === "Hi-Low" && (
+                  <HiLowLevelPicker
+                    high={settings.hiLowHighLevels || []}
+                    low={settings.hiLowLowLevels || []}
+                    disabled={isContestConfigLocked}
+                    isDarkMode={isDarkMode}
+                    onChange={(high, low) => onUpdateSettings({ hiLowHighLevels: high, hiLowLowLevels: low })}
+                  />
+                )}
 
                 <div className="space-y-2 pt-1.5">
                   <div className="flex items-center gap-2">
@@ -2597,7 +2648,7 @@ export default function AdminPanel({
                 <div className="space-y-4">
                   <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
                     <h3 className="text-xs font-bold font-mono text-slate-400 uppercase tracking-wider">
-                      {isPartneredContest(contestType) ? "Couple Quotas" : "Separate Role Quotas (Leaders & Followers)"}
+                      {isFixedCouplesContest(contestType) ? "Couple Quotas" : "Separate Role Quotas (Leaders & Followers)"}
                     </h3>
                     <span className="text-[10px] font-medium text-violet-400 font-mono">Real-time Individual Cuts</span>
                   </div>
@@ -2607,7 +2658,7 @@ export default function AdminPanel({
                     <div className={`p-3.5 rounded-xl border ${isDarkMode ? "bg-slate-900/50 border-slate-800/80" : "bg-slate-50 border-slate-200"}`}>
                       <div className="flex items-center gap-1.5 mb-2.5">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        <h4 className="text-xs font-bold text-slate-300">{isPartneredContest(contestType) ? "Couples Quotas" : "Leaders Quotas"}</h4>
+                        <h4 className="text-xs font-bold text-slate-300">{isFixedCouplesContest(contestType) ? "Couples Quotas" : "Leaders Quotas"}</h4>
                       </div>
                       <div className="grid grid-cols-2 gap-2">
                         <div>
@@ -2629,7 +2680,7 @@ export default function AdminPanel({
                           >
                             {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20].map((num) => (
                               <option key={num} value={num}>
-                                {num} {isPartneredContest(contestType) ? "Couple" : "Lead"}{num > 1 ? "s" : ""}
+                                {num} {isFixedCouplesContest(contestType) ? "Couple" : "Lead"}{num > 1 ? "s" : ""}
                               </option>
                             ))}
                           </select>
@@ -2662,7 +2713,7 @@ export default function AdminPanel({
                     </div>
 
                     {/* Followers Quota */}
-                    {!isPartneredContest(contestType) && (
+                    {!isFixedCouplesContest(contestType) && (
                     <div className={`p-3.5 rounded-xl border ${isDarkMode ? "bg-slate-900/50 border-slate-800/80" : "bg-slate-50 border-slate-200"}`}>
                       <div className="flex items-center gap-1.5 mb-2.5">
                         <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
@@ -2876,7 +2927,7 @@ export default function AdminPanel({
             <div className="flex items-center gap-2">
               <PlusCircle className="w-5 h-5 text-violet-500" />
               <div>
-                <h2 className="text-lg font-bold tracking-tight">{division} {contestType} — {heatType} Check-In Sheet</h2>
+                <h2 className="text-lg font-bold tracking-tight">{getContestName(contestType, division, heatType).replace(" - ", " — ")} Check-In Sheet</h2>
                 <p className="text-[10px] text-slate-400 font-medium">Generate check-in sheets for floor coordinators to manage & check-in competitors</p>
               </div>
             </div>
@@ -2932,7 +2983,7 @@ export default function AdminPanel({
                 </div>
 
                 {/* Role Select (Routines have no roles) */}
-                {contestType !== "Routine" && (
+                {contestType !== "Routine" && contestType !== "Tournament" && (
                 <div className="md:col-span-2">
                   <label className="block text-xs font-medium text-slate-400 mb-1.5">Roles</label>
                   <div className="grid grid-cols-3 gap-2">
@@ -2962,6 +3013,12 @@ export default function AdminPanel({
 
 
 
+              {contestType === "Tournament" ? (
+                <p id="tournament-sheet-note" className="text-[11px] text-slate-400 border-t border-slate-100 dark:border-slate-800 pt-4 leading-relaxed">
+                  This check-in sheet starts empty. The Floor Coordinators add dancers from registration, at any level, as Leaders or Followers.
+                  {division === "Bracket Tournament" ? " They then draw the couples and the bracket." : " Once they finalize it, you draw the High/Low couples here."}
+                </p>
+              ) : (<>
               {/* Competitor Selection Block */}
               <div className="border-t border-slate-100 dark:border-slate-800 pt-4">
                 <div className="flex items-center justify-between gap-4 mb-3">
@@ -3035,6 +3092,7 @@ export default function AdminPanel({
                   })}
                 </div>
               </div>
+              </>)}
 
               {activeHeatControlTab === "next" && nextCheckInBlocker && (
                 <p className="text-[11px] text-amber-500 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
@@ -3495,6 +3553,16 @@ export default function AdminPanel({
         </div>
         )}
 
+      {activeHeat?.contestType === "Tournament" && (
+        <TournamentAdminCard
+          heat={activeHeat}
+          competitors={competitors}
+          isFinalized={activeHeatControlTab === "live" ? !!settings.checkInFinalized : !!settings.queuedCheckInFinalized}
+          hasScores={scores.some((s) => s.heatId === activeHeat.id)}
+          isDarkMode={isDarkMode}
+        />
+      )}
+
       {/* Active Heat Editor (Full Width at Bottom) */}
       {activeHeatControlTab === "live" && (
         <>
@@ -3563,7 +3631,7 @@ export default function AdminPanel({
               </button>
             )}
 
-            {activeHeat && activeHeat.isCustom && !activeHeat.finalistBibs && (
+            {activeHeat && activeHeat.isCustom && !activeHeat.finalistBibs && activeHeat.contestType !== "Tournament" && (
               <button
                 type="button"
                 onClick={async () => {
@@ -3637,7 +3705,7 @@ export default function AdminPanel({
               // Decoupled Mixed Heat (Leaders & Followers Lists)
               <div className="space-y-6">
                 {/* Finals Partnering Controls if heatType is Finals */}
-                {activeHeat.heatType === "Finals" && !isPartneredContest(activeHeat.contestType) && (
+                {activeHeat.heatType === "Finals" && !isFixedCouplesContest(activeHeat.contestType) && (
                   <div className={`p-4 rounded-xl border ${isDarkMode ? "bg-slate-950 border-slate-800" : "bg-slate-50 border-slate-200"}`}>
                     <h3 className="text-xs font-bold font-mono uppercase tracking-wider text-slate-400 mb-3 flex items-center gap-1.5">
                       <Sparkles className="w-4 h-4 text-violet-500" />
@@ -3676,7 +3744,7 @@ export default function AdminPanel({
                               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                               {activeHeat.contestType === "Routine" ? "Partners" : "Leaders (Leads)"}
                             </h3>
-                            {activeHeat.heatType === "Finals" && !isPartneredContest(activeHeat.contestType) && (
+                            {activeHeat.heatType === "Finals" && !isFixedCouplesContest(activeHeat.contestType) && (
                               <button
                                 type="button"
                                 id="rand-leads-direct-btn"
@@ -3823,7 +3891,7 @@ export default function AdminPanel({
                               <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
                               {activeHeat.contestType === "Routine" ? "Their Partners" : "Followers (Follows)"}
                             </h3>
-                            {activeHeat.heatType === "Finals" && !isPartneredContest(activeHeat.contestType) && (
+                            {activeHeat.heatType === "Finals" && !isFixedCouplesContest(activeHeat.contestType) && (
                               <button
                                 type="button"
                                 id="rand-follows-direct-btn"

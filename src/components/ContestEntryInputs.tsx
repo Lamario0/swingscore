@@ -76,7 +76,7 @@ export default function ContestEntryInputs({ value, onChange, isDarkMode, mainDi
     flag: FlagKey;
     title: string;
     note: string;
-    contest: "Jack & Jill" | "Strictly Swing" | "Routine";
+    contest: "Jack & Jill" | "Strictly Swing" | "Routine" | "Tournament";
     partner: TextKey | null;
     division: TextKey;
     role: RoleKey | null;

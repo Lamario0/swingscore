@@ -57,6 +57,7 @@ function getTieBreakLabel(result: CompetitorResult): string {
 // every name even where the public Results Terminal hides them. The figures come
 // from the same engine as every other screen, so the sheet can't disagree with it.
 export function buildContestSheet(contest: CompletedContestResult, heat: Heat, state: AppState): ContestSheet {
+  if (contest.placementsOnly) return buildPlacementsSheet(contest, heat);
   const outcome = getContestOutcome(heat, state.competitors, state.scores, state.settings);
   const { judgeIds, judgingStyle } = outcome;
   const isFinals = contest.heatType === "Finals";
@@ -143,6 +144,32 @@ export function buildContestSheet(contest: CompletedContestResult, heat: Heat, s
     title: getTabTitle(contest),
     rows,
     headerRows,
+    summaryRow: [dateTime, event, contest.name, contest.division, contestType, contest.heatType, "Published", contest.heatId]
+  };
+}
+
+// A Bracket Tournament is decided live, battle by battle, so its record is its
+// top 3 alone.
+function buildPlacementsSheet(contest: CompletedContestResult, heat: Heat): ContestSheet {
+  const dateTime = contest.completedAt || contest.timestamp;
+  const event = contest.eventName || "";
+  const contestType = heat.contestType || "Tournament";
+  const rows: SheetRow[] = [
+    ["Contest", contest.name],
+    ["Date/Time", dateTime],
+    ["Event", event],
+    ["Division", contest.division],
+    ["Contest Type", contestType],
+    ["Judging", "Live majority vote, bracket"],
+    [],
+    ["Place", "Couple"],
+    ...contest.rankings.map((r): SheetRow => [formatPlacement(r.rank), r.name])
+  ];
+  return {
+    heatId: contest.heatId,
+    title: getTabTitle(contest),
+    rows,
+    headerRows: [7],
     summaryRow: [dateTime, event, contest.name, contest.division, contestType, contest.heatType, "Published", contest.heatId]
   };
 }
